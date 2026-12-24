@@ -16,19 +16,22 @@ endif()
 string(SHA1 EXT_HASH "${EXT_DIR}")
 string(SUBSTRING "${EXT_HASH}" 0 8 EXT_HASH_SHORT)
 add_subdirectory("${EXT_DIR}" "${CMAKE_BINARY_DIR}/ext_${EXT_HASH_SHORT}")
+
+
 add_executable(final_project
         src/main.cpp
-        # Add your resolved shader.cpp path here, e.g. src/shader.cpp or ../lab4/render/shader.cpp
+        render/shader.cpp
 )
 
 target_include_directories(final_project PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        "${EXT_DIR}"
         "${EXT_DIR}/glfw-3.1.2/include"
         "${EXT_DIR}/glm-0.9.7.1"
         "${EXT_DIR}/glad-opengl-3.3/include"
         "${EXT_DIR}/tinygltf-2.9.3"
-        "${EXT_DIR}"
-        src
-        shaders
 )
 
 target_link_libraries(final_project PRIVATE OpenGL::GL glfw glad)

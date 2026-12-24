@@ -1,3 +1,383 @@
-//
-// Created by adaer on 23/12/2026.
-//
+#include <glad/gl.h>
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
+
+#include <render/shader.h>
+#include "Camera.h"
+#include "CityChunk.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+int gWinW = 1280;
+int gWinH = 720;
+
+Camera gCam;
+bool gCursorCaptured = true;
+
+std::string findFile(const std::string& relPath) {
+    const char* prefixes[] = {
+        "", "./", "../", "../../",
+        "assets/textures/", "../assets/textures/", "../../assets/textures/",
+        "shaders/", "../shaders/", "../../shaders/"
+    };
+    for (const char* p : prefixes) {
+        std::string candidate = std::string(p) + relPath;
+        std::ifstream f(candidate);
+        if (f.good()) return candidate;
+    }
+    return relPath;
+}
+
+void framebufferSizeCallback(GLFWwindow*, int w, int h) {
+    gWinW = std::max(1, w);
+    gWinH = std::max(1, h);
+}
+
+void cursorPosCallback(GLFWwindow* win, double xpos, double ypos) {
+    if (gCursorCaptured) {
+        gCam.processMouse(xpos, ypos);
+    } else {
+        gCam.firstMouse = true;
+    }
+    (void)win;
+}
+
+void keyCallback(GLFWwindow* win, int key, int, int action, int) {
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    }
+    if (key == GLFW_KEY_TAB && action == GLFW_PRESS) {
+        gCursorCaptured = !gCursorCaptured;
+        glfwSetInputMode(win, GLFW_CURSOR,
+                         gCursorCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+        gCam.firstMouse = true;
+    }
+}
+
+// Loads facade0..5 into a GL_TEXTURE_2D_ARRAY (resizes to first image's WxH if needed)
+GLuint loadFacadeArray(const std::vector<std::string>& paths) {
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+
+    const int layers = static_cast<int>(paths.size());
+    if (layers <= 0) {
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        return tex;
+    }
+
+    stbi_set_flip_vertically_on_load(true);
+
+    struct LoadedLayer {
+        int w = 0, h = 0;
+        bool fromDisk = false;
+        std::vector<unsigned char> rgba;
+    };
+    std::vector<LoadedLayer> loaded(layers);
+
+    int targetW = 0, targetH = 0;
+    for (int i = 0; i < layers; ++i) {
+        int w = 0, h = 0, ch = 0;
+        std::string resolved = findFile(paths[i]);
+        unsigned char* data = stbi_load(resolved.c_str(), &w, &h, &ch, 4);
+        if (data) {
+            loaded[i].w = w;
+            loaded[i].h = h;
+            loaded[i].fromDisk = true;
+            loaded[i].rgba.assign(data, data + (static_cast<size_t>(w) * h * 4));
+            stbi_image_free(data);
+
+            if (targetW == 0) {
+                targetW = w;
+                targetH = h;
+            }
+        } else {
+            std::cerr << "Warning: failed to load facade texture " << resolved
+                      << ", using procedural fallback.\n";
+        }
+    }
+
+    if (targetW == 0) {
+        targetW = 64;
+        targetH = 64;
+    }
+
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, targetW, targetH, layers,
+                 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    for (int i = 0; i < layers; ++i) {
+        std::vector<unsigned char> buf;
+        const unsigned char* uploadPtr = nullptr;
+
+        if (loaded[i].fromDisk && loaded[i].w == targetW && loaded[i].h == targetH) {
+            uploadPtr = loaded[i].rgba.data();
+        } else {
+            if (loaded[i].fromDisk) {
+                std::cerr << "Warning: " << paths[i] << " size mismatch ("
+                          << loaded[i].w << "x" << loaded[i].h << " vs "
+                          << targetW << "x" << targetH << "), using procedural layer.\n";
+            }
+            buf.resize(static_cast<size_t>(targetW) * targetH * 4);
+            // Subtle per-layer window cadence & tint so layers 0..5 are visually distinct
+            int periodX = 12 + (i % 3) * 4;
+            int periodY = 14 + ((i / 3) % 2) * 4;
+            unsigned char winR = static_cast<unsigned char>(210 + (i * 7) % 45);
+            unsigned char winG = static_cast<unsigned char>(185 + (i * 19) % 60);
+            unsigned char winB = static_cast<unsigned char>(130 + (i * 37) % 115);
+
+            for (int y = 0; y < targetH; ++y) {
+                for (int x = 0; x < targetW; ++x) {
+                    bool lit = ((x % periodX) < (periodX / 2)) &&
+                               ((y % periodY) < (periodY / 2)) &&
+                               (((x * 73856093u) ^ (y * 19349663u) ^ (i * 83492791u)) % 100u < 38u);
+                    size_t idx = (static_cast<size_t>(y) * targetW + x) * 4;
+                    buf[idx + 0] = lit ? winR : 20;
+                    buf[idx + 1] = lit ? winG : 28;
+                    buf[idx + 2] = lit ? winB : 52;
+                    buf[idx + 3] = 255;
+                }
+            }
+            uploadPtr = buf.data();
+        }
+
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, targetW, targetH, 1,
+                        GL_RGBA, GL_UNSIGNED_BYTE, uploadPtr);
+    }
+
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return tex;
+
+}
+
+// Directional orthographic shadow matrix snapped to texel steps to prevent shimmering
+glm::mat4 computeSnappedLightSpaceMatrix(const glm::vec3& anchorPos,
+                                         const glm::vec3& lightDirToLight,
+                                         float halfExtent,
+                                         int shadowRes) {
+    glm::vec3 L = glm::normalize(lightDirToLight);
+    glm::vec3 lightPos = anchorPos + L * 250.0f;
+    glm::vec3 up = (std::abs(L.y) > 0.99f) ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+
+    glm::mat4 lightView = glm::lookAt(lightPos, anchorPos, up);
+
+    float worldUnitsPerTexel = (halfExtent * 2.0f) / static_cast<float>(shadowRes);
+    glm::vec4 shadowOrigin = lightView * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    shadowOrigin *= (1.0f / worldUnitsPerTexel);
+    glm::vec4 roundedOrigin = glm::round(shadowOrigin);
+    glm::vec4 roundOffset = (roundedOrigin - shadowOrigin) * worldUnitsPerTexel;
+
+    lightView[3][0] += roundOffset.x;
+    lightView[3][1] += roundOffset.y;
+
+    glm::mat4 lightProj = glm::ortho(-halfExtent, halfExtent, -halfExtent, halfExtent, 10.0f, 600.0f);
+    return lightProj * lightView;
+}
+} // namespace
+
+int main() {
+    if (!glfwInit()) {
+        std::cerr << "Failed to init GLFW\n";
+        return -1;
+    }
+
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+    GLFWwindow* window = glfwCreateWindow(gWinW, gWinH, "Tracing the Unbounded World", nullptr, nullptr);
+    if (!window) {
+        glfwTerminate();
+        return -1;
+    }
+    glfwMakeContextCurrent(window);
+    glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
+    glfwSetCursorPosCallback(window, cursorPosCallback);
+    glfwSetKeyCallback(window, keyCallback);
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
+    if (gladLoadGL(glfwGetProcAddress) == 0) {
+        std::cerr << "Failed to load GLAD\n";
+        return -1;
+    }
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    gCam.updateVectors();
+
+    // Shaders
+    GLuint buildingProg = LoadShadersFromFile(
+        findFile("shaders/building.vert").c_str(),
+        findFile("shaders/building.frag").c_str()
+    );
+    GLuint depthProg = LoadShadersFromFile(
+        findFile("shaders/depth.vert").c_str(),
+        findFile("shaders/depth.frag").c_str()
+    );
+    if (!buildingProg || !depthProg) {
+        std::cerr << "Shader compilation failed\n";
+        return -1;
+    }
+
+    // Shadow map FBO
+    const int shadowRes = 2048;
+    GLuint depthFBO = 0, depthTex = 0;
+    glGenFramebuffers(1, &depthFBO);
+    glGenTextures(1, &depthTex);
+    glBindTexture(GL_TEXTURE_2D, depthTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, shadowRes, shadowRes,
+                 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    float border[4] = {1.f, 1.f, 1.f, 1.f};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, depthFBO);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTex, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    // City & textures
+    CityManager city;
+    city.initSharedMesh();
+    GLuint facadeArray = loadFacadeArray({
+        "textures/facade0.jpg", "textures/facade1.jpg", "textures/facade2.jpg",
+        "textures/facade3.jpg", "textures/facade4.jpg", "textures/facade5.jpg"
+    });
+
+    // Uniform locations
+    GLint bModelLoc      = glGetUniformLocation(buildingProg, "model");
+    GLint bViewLoc       = glGetUniformLocation(buildingProg, "view");
+    GLint bProjLoc       = glGetUniformLocation(buildingProg, "projection");
+    GLint bLightSpaceLoc = glGetUniformLocation(buildingProg, "lightSpaceMatrix");
+    GLint bFacadeLoc     = glGetUniformLocation(buildingProg, "facadeArray");
+    GLint bShadowLoc     = glGetUniformLocation(buildingProg, "shadowMap");
+    GLint bTexLayerLoc   = glGetUniformLocation(buildingProg, "texLayer");
+    GLint bIsGlassLoc    = glGetUniformLocation(buildingProg, "isGlass");
+    GLint bCamPosLoc     = glGetUniformLocation(buildingProg, "cameraPos");
+    GLint bLightDirLoc   = glGetUniformLocation(buildingProg, "lightDir");
+    GLint bLightColLoc   = glGetUniformLocation(buildingProg, "lightColor");
+    GLint bFogColLoc     = glGetUniformLocation(buildingProg, "fogColor");
+    GLint bFogDensLoc    = glGetUniformLocation(buildingProg, "fogDensity");
+
+    GLint dModelLoc      = glGetUniformLocation(depthProg, "model");
+    GLint dLightSpaceLoc = glGetUniformLocation(depthProg, "lightSpaceMatrix");
+
+    const glm::vec3 lightDir = glm::normalize(glm::vec3(0.45f, 0.8f, 0.35f));
+    const glm::vec3 lightColor(1.1f, 1.15f, 1.35f);
+    const glm::vec3 fogColor(0.03f, 0.04f, 0.08f);
+
+    double lastTime = glfwGetTime();
+    double fpsAccumTime = 0.0;
+    int fpsFrames = 0;
+
+    while (!glfwWindowShouldClose(window)) {
+        double now = glfwGetTime();
+        float dt = static_cast<float>(now - lastTime);
+        lastTime = now;
+
+        gCam.processKeyboard(window, dt);
+        city.updateChunks(gCam.pos);
+
+        glm::mat4 lightSpace = computeSnappedLightSpaceMatrix(gCam.pos, lightDir, 240.0f, shadowRes);
+
+        // Pass 1: directional shadow map
+        glViewport(0, 0, shadowRes, shadowRes);
+        glBindFramebuffer(GL_FRAMEBUFFER, depthFBO);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glUseProgram(depthProg);
+        glUniformMatrix4fv(dLightSpaceLoc, 1, GL_FALSE, &lightSpace[0][0]);
+        city.render(depthProg, dModelLoc, -1, -1);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        // Pass 2: main render (street slab + chunks)
+        glViewport(0, 0, gWinW, gWinH);
+        glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        glm::mat4 view = gCam.viewMatrix();
+        glm::mat4 proj = glm::perspective(glm::radians(55.0f),
+                                         static_cast<float>(gWinW) / gWinH, 0.5f, 900.0f);
+
+        glUseProgram(buildingProg);
+        glUniformMatrix4fv(bViewLoc, 1, GL_FALSE, &view[0][0]);
+        glUniformMatrix4fv(bProjLoc, 1, GL_FALSE, &proj[0][0]);
+        glUniformMatrix4fv(bLightSpaceLoc, 1, GL_FALSE, &lightSpace[0][0]);
+        glUniform3fv(bCamPosLoc, 1, &gCam.pos[0]);
+        glUniform3fv(bLightDirLoc, 1, &lightDir[0]);
+        glUniform3fv(bLightColLoc, 1, &lightColor[0]);
+        glUniform3fv(bFogColLoc, 1, &fogColor[0]);
+        glUniform1f(bFogDensLoc, 0.0028f);
+
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, facadeArray);
+        glUniform1i(bFacadeLoc, 0);
+
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, depthTex);
+        glUniform1i(bShadowLoc, 1);
+
+        // Ground plane centered under the camera (snapped to chunk grid so it never slides)
+        float groundSnap = CityManager::CHUNK_SIZE;
+        glm::vec3 groundCenter(
+            std::floor(gCam.pos.x / groundSnap) * groundSnap + groundSnap * 0.5f,
+            -0.5f,
+            std::floor(gCam.pos.z / groundSnap) * groundSnap + groundSnap * 0.5f
+        );
+        glm::mat4 groundModel = glm::translate(glm::mat4(1.0f), groundCenter) *
+                                glm::scale(glm::mat4(1.0f), glm::vec3(900.0f, 0.5f, 900.0f));
+        glUniformMatrix4fv(bModelLoc, 1, GL_FALSE, &groundModel[0][0]);
+        glUniform1i(bTexLayerLoc, 0);
+        glUniform1i(bIsGlassLoc, 1);
+        glBindVertexArray(city.boxVAO);
+        glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(0);
+
+        // Buildings
+        city.render(buildingProg, bModelLoc, bTexLayerLoc, bIsGlassLoc);
+
+        // FPS in window title
+        ++fpsFrames;
+        fpsAccumTime += dt;
+        if (fpsAccumTime >= 1.0) {
+            double fps = fpsFrames / fpsAccumTime;
+            std::ostringstream title;
+            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS";
+            glfwSetWindowTitle(window, title.str().c_str());
+            fpsFrames = 0;
+            fpsAccumTime = 0.0;
+        }
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+
+    city.cleanup();
+    glDeleteTextures(1, &facadeArray);
+    glDeleteTextures(1, &depthTex);
+    glDeleteFramebuffers(1, &depthFBO);
+    glDeleteProgram(buildingProg);
+    glDeleteProgram(depthProg);
+    glfwTerminate();
+    return 0;
+}
