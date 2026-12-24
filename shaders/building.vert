@@ -1,24 +1,27 @@
 #version 330 core
 
-layout(location = 0) in vec3 aPos;
+layout(location = 0) in vec3 aPos;      // unit cube in [-1, 1]^3 (shared mesh)
 layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec2 aUV;
+layout(location = 2) in vec2 aUV;       // unused: UVs are rebuilt in world space in the fragment shader
 
 uniform mat4 model;
 uniform mat4 view;
 uniform mat4 projection;
 uniform mat4 lightSpaceMatrix;
 
-out vec3 vWorldPos;
-out vec3 vWorldNormal;
-out vec2 vUV;
-out vec4 vFragPosLightSpace;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec4 vLightPos;
+flat out vec3 vCenter;   // building centre in world space
+flat out vec3 vHalf;     // building half extents (the model matrix is translate * scale)
 
 void main() {
-    vec4 worldPos = model * vec4(aPos, 1.0);
-    vWorldPos = worldPos.xyz;
-    vWorldNormal = normalize(mat3(transpose(inverse(model))) * aNormal);
-    vUV = aUV;
-    vFragPosLightSpace = lightSpaceMatrix * worldPos;
-    gl_Position = projection * view * worldPos;
+    vec4 world = model * vec4(aPos, 1.0);
+    vWorld    = world.xyz;
+    // The mesh is axis aligned, so for a unit normal the non-uniform scale only changes its length
+    vNormal   = normalize(mat3(model) * aNormal);
+    vLightPos = lightSpaceMatrix * world;
+    vCenter   = model[3].xyz;
+    vHalf     = vec3(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));
+    gl_Position = projection * view * world;
 }

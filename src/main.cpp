@@ -25,18 +25,19 @@ int gWinH = 720;
 
 Camera gCam;
 bool gCursorCaptured = true;
+int  gFacadeStyle = 0;   // see keyCallback (key B)
 
+// Looks for a file relative to the working directory and a few parent folders.
+// CLion runs the exe from cmake-build-*/, where CMake copies "assets/" and "shaders/" next to the exe,
+// so "assets/textures/facade0.jpg" is found directly. The "../" entries cover running from the source tree.
 std::string findFile(const std::string& relPath) {
-    const char* prefixes[] = {
-        "", "./", "../", "../../",
-        "assets/textures/", "../assets/textures/", "../../assets/textures/",
-        "shaders/", "../shaders/", "../../shaders/"
-    };
+    const char* prefixes[] = { "", "./", "../", "../../", "../../../" };
     for (const char* p : prefixes) {
         std::string candidate = std::string(p) + relPath;
-        std::ifstream f(candidate);
+        std::ifstream f(candidate, std::ios::binary);
         if (f.good()) return candidate;
     }
+    std::cerr << "Warning: could not find '" << relPath << "' (working dir has no such file)\n";
     return relPath;
 }
 
@@ -56,7 +57,7 @@ void cursorPosCallback(GLFWwindow* win, double xpos, double ypos) {
 
 void keyCallback(GLFWwindow* win, int key, int, int action, int) {
     if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+        glfwSetWindowShouldClose(win, GL_TRUE);
     }
     if (key == GLFW_KEY_TAB && action == GLFW_PRESS) {
         gCursorCaptured = !gCursorCaptured;
@@ -64,106 +65,85 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
                          gCursorCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
         gCam.firstMouse = true;
     }
+    if (key == GLFW_KEY_B && action == GLFW_PRESS) {
+        gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
+    }
 }
 
-// Loads facade0..5 into a GL_TEXTURE_2D_ARRAY (resizes to first image's WxH if needed)
-GLuint loadFacadeArray(const std::vector<std::string>& paths) {
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
-
-    const int layers = static_cast<int>(paths.size());
-    if (layers <= 0) {
-        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-        return tex;
+// Bilinear resize so that images of different sizes can share one texture array.
+void resizeRGBA(const unsigned char* src, int sw, int sh, unsigned char* dst, int dw, int dh) {
+    for (int y = 0; y < dh; ++y) {
+        float fy = (y + 0.5f) * sh / dh - 0.5f;
+        int y0 = std::clamp((int)std::floor(fy), 0, sh - 1);
+        int y1 = std::min(y0 + 1, sh - 1);
+        float ty = fy - std::floor(fy);
+        for (int x = 0; x < dw; ++x) {
+            float fx = (x + 0.5f) * sw / dw - 0.5f;
+            int x0 = std::clamp((int)std::floor(fx), 0, sw - 1);
+            int x1 = std::min(x0 + 1, sw - 1);
+            float tx = fx - std::floor(fx);
+            for (int c = 0; c < 4; ++c) {
+                float top = src[(y0 * sw + x0) * 4 + c] * (1 - tx) + src[(y0 * sw + x1) * 4 + c] * tx;
+                float bot = src[(y1 * sw + x0) * 4 + c] * (1 - tx) + src[(y1 * sw + x1) * 4 + c] * tx;
+                dst[(y * dw + x) * 4 + c] = (unsigned char)(top * (1 - ty) + bot * ty + 0.5f);
+            }
+        }
     }
+}
 
-    stbi_set_flip_vertically_on_load(true);
+// Loads the facade images into a GL_TEXTURE_2D_ARRAY. The first image that loads sets the layer size.
+// Images that fail to load become neutral mid-grey (which means "no detail") instead of noise.
+GLuint loadFacadeArray(const std::vector<std::string>& paths) {
+    const int layers = static_cast<int>(paths.size());
+    stbi_set_flip_vertically_on_load(true);   // row 0 = bottom of the image, so v grows with height
 
-    struct LoadedLayer {
-        int w = 0, h = 0;
-        bool fromDisk = false;
-        std::vector<unsigned char> rgba;
-    };
-    std::vector<LoadedLayer> loaded(layers);
-
+    struct Img { int w = 0, h = 0; std::vector<unsigned char> rgba; };
+    std::vector<Img> imgs(layers);
     int targetW = 0, targetH = 0;
     for (int i = 0; i < layers; ++i) {
         int w = 0, h = 0, ch = 0;
         std::string resolved = findFile(paths[i]);
         unsigned char* data = stbi_load(resolved.c_str(), &w, &h, &ch, 4);
-        if (data) {
-            loaded[i].w = w;
-            loaded[i].h = h;
-            loaded[i].fromDisk = true;
-            loaded[i].rgba.assign(data, data + (static_cast<size_t>(w) * h * 4));
-            stbi_image_free(data);
-
-            if (targetW == 0) {
-                targetW = w;
-                targetH = h;
-            }
-        } else {
-            std::cerr << "Warning: failed to load facade texture " << resolved
-                      << ", using procedural fallback.\n";
+        if (!data) {
+            std::cerr << "Warning: failed to load facade texture '" << resolved << "', using neutral grey.\n";
+            continue;
         }
+        imgs[i].w = w; imgs[i].h = h;
+        imgs[i].rgba.assign(data, data + (size_t)w * h * 4);
+        stbi_image_free(data);
+        std::cout << "Loaded " << resolved << " (" << w << "x" << h << ")\n";
+        if (targetW == 0) { targetW = w; targetH = h; }
     }
+    if (targetW == 0) { targetW = 64; targetH = 64; }
 
-    if (targetW == 0) {
-        targetW = 64;
-        targetH = 64;
-    }
-
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, targetW, targetH, layers,
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+    // GL_SRGB8_ALPHA8: the JPGs are sRGB, so the GPU converts to linear on sampling and our lighting maths is correct
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_SRGB8_ALPHA8, targetW, targetH, layers,
                  0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
+    std::vector<unsigned char> buf((size_t)targetW * targetH * 4);
     for (int i = 0; i < layers; ++i) {
-        std::vector<unsigned char> buf;
-        const unsigned char* uploadPtr = nullptr;
-
-        if (loaded[i].fromDisk && loaded[i].w == targetW && loaded[i].h == targetH) {
-            uploadPtr = loaded[i].rgba.data();
+        if (imgs[i].rgba.empty()) {
+            std::fill(buf.begin(), buf.end(), (unsigned char)128);
+        } else if (imgs[i].w == targetW && imgs[i].h == targetH) {
+            buf = imgs[i].rgba;
         } else {
-            if (loaded[i].fromDisk) {
-                std::cerr << "Warning: " << paths[i] << " size mismatch ("
-                          << loaded[i].w << "x" << loaded[i].h << " vs "
-                          << targetW << "x" << targetH << "), using procedural layer.\n";
-            }
-            buf.resize(static_cast<size_t>(targetW) * targetH * 4);
-            // Subtle per-layer window cadence & tint so layers 0..5 are visually distinct
-            int periodX = 12 + (i % 3) * 4;
-            int periodY = 14 + ((i / 3) % 2) * 4;
-            unsigned char winR = static_cast<unsigned char>(210 + (i * 7) % 45);
-            unsigned char winG = static_cast<unsigned char>(185 + (i * 19) % 60);
-            unsigned char winB = static_cast<unsigned char>(130 + (i * 37) % 115);
-
-            for (int y = 0; y < targetH; ++y) {
-                for (int x = 0; x < targetW; ++x) {
-                    bool lit = ((x % periodX) < (periodX / 2)) &&
-                               ((y % periodY) < (periodY / 2)) &&
-                               (((x * 73856093u) ^ (y * 19349663u) ^ (i * 83492791u)) % 100u < 38u);
-                    size_t idx = (static_cast<size_t>(y) * targetW + x) * 4;
-                    buf[idx + 0] = lit ? winR : 20;
-                    buf[idx + 1] = lit ? winG : 28;
-                    buf[idx + 2] = lit ? winB : 52;
-                    buf[idx + 3] = 255;
-                }
-            }
-            uploadPtr = buf.data();
+            resizeRGBA(imgs[i].rgba.data(), imgs[i].w, imgs[i].h, buf.data(), targetW, targetH);
         }
-
         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, targetW, targetH, 1,
-                        GL_RGBA, GL_UNSIGNED_BYTE, uploadPtr);
+                        GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
     }
 
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    // Mirrored repeat: the AI-generated photos are not tileable, mirroring hides the seams
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     return tex;
-
 }
 
 // Directional orthographic shadow matrix snapped to texel steps to prevent shimmering
@@ -261,8 +241,8 @@ int main() {
     CityManager city;
     city.initSharedMesh();
     GLuint facadeArray = loadFacadeArray({
-        "textures/facade0.jpg", "textures/facade1.jpg", "textures/facade2.jpg",
-        "textures/facade3.jpg", "textures/facade4.jpg", "textures/facade5.jpg"
+        "assets/textures/facade0.jpg", "assets/textures/facade1.jpg", "assets/textures/facade2.jpg",
+        "assets/textures/facade3.jpg", "assets/textures/facade4.jpg", "assets/textures/facade5.jpg"
     });
 
     // Uniform locations
@@ -274,6 +254,8 @@ int main() {
     GLint bShadowLoc     = glGetUniformLocation(buildingProg, "shadowMap");
     GLint bTexLayerLoc   = glGetUniformLocation(buildingProg, "texLayer");
     GLint bIsGlassLoc    = glGetUniformLocation(buildingProg, "isGlass");
+    GLint bIsGroundLoc   = glGetUniformLocation(buildingProg, "isGround");
+    GLint bStyleLoc      = glGetUniformLocation(buildingProg, "facadeStyle");
     GLint bCamPosLoc     = glGetUniformLocation(buildingProg, "cameraPos");
     GLint bLightDirLoc   = glGetUniformLocation(buildingProg, "lightDir");
     GLint bLightColLoc   = glGetUniformLocation(buildingProg, "lightColor");
@@ -328,6 +310,7 @@ int main() {
         glUniform3fv(bLightColLoc, 1, &lightColor[0]);
         glUniform3fv(bFogColLoc, 1, &fogColor[0]);
         glUniform1f(bFogDensLoc, 0.0028f);
+        glUniform1i(bStyleLoc, gFacadeStyle);
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D_ARRAY, facadeArray);
@@ -348,10 +331,12 @@ int main() {
                                 glm::scale(glm::mat4(1.0f), glm::vec3(900.0f, 0.5f, 900.0f));
         glUniformMatrix4fv(bModelLoc, 1, GL_FALSE, &groundModel[0][0]);
         glUniform1i(bTexLayerLoc, 0);
-        glUniform1i(bIsGlassLoc, 1);
+        glUniform1i(bIsGlassLoc, 0);
+        glUniform1i(bIsGroundLoc, 1);
         glBindVertexArray(city.boxVAO);
         glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr);
         glBindVertexArray(0);
+        glUniform1i(bIsGroundLoc, 0);
 
         // Buildings
         city.render(buildingProg, bModelLoc, bTexLayerLoc, bIsGlassLoc);
