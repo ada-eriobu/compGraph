@@ -14,7 +14,10 @@ find_package(OpenGL REQUIRED)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
-
+# ---------------------------------------------------------------------------
+# Locate the course "external" folder (glfw, glm, glad, stb, tinygltf, ...).
+# Override with:  cmake -DEXT_DIR=/path/to/external ..
+# ---------------------------------------------------------------------------
 set(EXT_DIR "" CACHE PATH "Folder with the lab dependencies. Auto-detected when empty.")
 if(NOT EXT_DIR)
     foreach(candidate
@@ -44,6 +47,8 @@ add_subdirectory("${EXT_DIR}" "${CMAKE_BINARY_DIR}/external_build")
 add_executable(final_project
         src/main.cpp
         render/shader.cpp
+        src/bot.h
+        src/Player.h
 )
 
 target_include_directories(final_project PRIVATE
@@ -63,7 +68,11 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(final_project PRIVATE dl pthread)
 endif()
 
-
+# ---------------------------------------------------------------------------
+# Copy shaders/ and assets/ next to the executable.
+# This is a separate target that runs on EVERY build. (A POST_BUILD step only runs when the exe is
+# relinked, so editing a .frag or swapping a texture would silently keep using the stale copy.)
+# ---------------------------------------------------------------------------
 add_custom_target(copy_runtime_files ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/shaders" "${CMAKE_BINARY_DIR}/shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets"  "${CMAKE_BINARY_DIR}/assets"

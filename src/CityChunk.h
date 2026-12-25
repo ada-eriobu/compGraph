@@ -183,6 +183,63 @@ struct CityManager {
         glBindVertexArray(0);
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Queries used by the player (and later by the ray tracer). They only look at the chunk the point
+    // is in plus its 8 neighbours, which is plenty for short distances (a chunk is 120 units wide).
+    // ---------------------------------------------------------------------------------------------
+    template <typename Fn>
+    void forNearbyBuildings(const glm::vec3& p, Fn&& fn) const {
+        int ccx = (int)std::floor(p.x / CHUNK_SIZE);
+        int ccz = (int)std::floor(p.z / CHUNK_SIZE);
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                auto it = chunks.find(ChunkCoord{ccx + dx, ccz + dz});
+                if (it == chunks.end()) continue;
+                for (const auto& b : it->second.buildings) fn(b);
+            }
+    }
+
+    // Pushes a circle (centre p on the XZ plane) out of every building footprint. Returns true if it moved.
+    bool resolveCircle(glm::vec2& p, float radius) const {
+        bool moved = false;
+        forNearbyBuildings(glm::vec3(p.x, 0.0f, p.y), [&](const BuildingInstance& b) {
+            glm::vec2 mn(b.aabbMin.x, b.aabbMin.z), mx(b.aabbMax.x, b.aabbMax.z);
+            glm::vec2 closest = glm::clamp(p, mn, mx);
+            glm::vec2 diff = p - closest;
+            float d2 = glm::dot(diff, diff);
+            if (d2 >= radius * radius) return;
+            if (d2 > 1e-8f) {
+                p = closest + diff / std::sqrt(d2) * radius;          // outside the box: push along the normal
+            } else {
+                // centre is inside the box: leave through the nearest side
+                float l = p.x - mn.x, r = mx.x - p.x, t = p.y - mn.y, bt = mx.y - p.y;
+                float m = std::min(std::min(l, r), std::min(t, bt));
+                if      (m == l)  p.x = mn.x - radius;
+                else if (m == r)  p.x = mx.x + radius;
+                else if (m == t)  p.y = mn.y - radius;
+                else              p.y = mx.y + radius;
+            }
+            moved = true;
+        });
+        return moved;
+    }
+
+    // Distance along a ray to the first building box (slab test), or maxDist if nothing is hit.
+    float rayHitDistance(const glm::vec3& o, const glm::vec3& dir, float maxDist) const {
+        glm::vec3 d = dir;
+        for (int i = 0; i < 3; ++i) if (std::abs(d[i]) < 1e-8f) d[i] = 1e-8f;
+        glm::vec3 inv = 1.0f / d;
+        float best = maxDist;
+        forNearbyBuildings(o, [&](const BuildingInstance& b) {
+            glm::vec3 t1 = (b.aabbMin - o) * inv, t2 = (b.aabbMax - o) * inv;
+            glm::vec3 tn = glm::min(t1, t2), tf = glm::max(t1, t2);
+            float tNear = std::max(std::max(tn.x, tn.y), tn.z);
+            float tFar  = std::min(std::min(tf.x, tf.y), tf.z);
+            if (tFar >= std::max(tNear, 0.0f) && tNear < best) best = std::max(tNear, 0.0f);
+        });
+        return best;
+    }
+
     void cleanup() {
         glDeleteBuffers(1, &boxVBO);
         glDeleteBuffers(1, &boxEBO);

@@ -39,6 +39,21 @@ struct Camera {
         if (glfwGetKey(win, GLFW_KEY_Q) == GLFW_PRESS) pos.y -= v;
     }
 
+    // Arrow keys turn the camera (left/right = yaw, up/down = pitch). Used in free-fly AND follow mode.
+    float turnSpeed = 90.0f;   // degrees per second
+    void processTurnKeys(GLFWwindow* win, float dt) {
+        float d = turnSpeed * dt;
+        bool changed = false;
+        if (glfwGetKey(win, GLFW_KEY_LEFT)  == GLFW_PRESS) { yaw   -= d; changed = true; }
+        if (glfwGetKey(win, GLFW_KEY_RIGHT) == GLFW_PRESS) { yaw   += d; changed = true; }
+        if (glfwGetKey(win, GLFW_KEY_UP)    == GLFW_PRESS) { pitch += d; changed = true; }
+        if (glfwGetKey(win, GLFW_KEY_DOWN)  == GLFW_PRESS) { pitch -= d; changed = true; }
+        if (changed) {
+            pitch = glm::clamp(pitch, -89.0f, 89.0f);
+            updateVectors();
+        }
+    }
+
     void processMouse(double xpos, double ypos) {
         if (firstMouse) { lastX = xpos; lastY = ypos; firstMouse = false; }
         float xoff = float(xpos - lastX) * sensitivity;

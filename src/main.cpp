@@ -10,6 +10,13 @@
 #include "Camera.h"
 #include "CityChunk.h"
 
+// tinygltf (Lab 4) loads the bot. The bot has no textures, so tinygltf does not need its own stb_image.
+#define TINYGLTF_IMPLEMENTATION
+#define TINYGLTF_NO_STB_IMAGE
+#define TINYGLTF_NO_STB_IMAGE_WRITE
+#include "Bot.h"
+#include "Player.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -26,6 +33,8 @@ int gWinH = 720;
 Camera gCam;
 bool gCursorCaptured = true;
 int  gFacadeStyle = 0;   // see keyCallback (key B)
+bool gFollowCam = true;  // F: third-person follow camera <-> free-fly camera
+bool gTeleportRequest = false;   // G (free-fly only): bring the bot to the camera
 
 // Looks for a file relative to the working directory and a few parent folders.
 // CLion runs the exe from cmake-build-*/, where CMake copies "assets/" and "shaders/" next to the exe,
@@ -65,9 +74,21 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
                          gCursorCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
         gCam.firstMouse = true;
     }
+    if (key == GLFW_KEY_F && action == GLFW_PRESS) gFollowCam = !gFollowCam;
+    if (key == GLFW_KEY_G && action == GLFW_PRESS && !gFollowCam) gTeleportRequest = true;
     if (key == GLFW_KEY_B && action == GLFW_PRESS) {
         gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
     }
+}
+
+PlayerInput readPlayerInput(GLFWwindow* win) {
+    PlayerInput in;
+    if (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS) in.forward += 1.0f;
+    if (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS) in.forward -= 1.0f;
+    if (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS) in.right   += 1.0f;
+    if (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS) in.right   -= 1.0f;
+    in.sprint = glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS;
+    return in;
 }
 
 // Bilinear resize so that images of different sizes can share one texture array.
@@ -245,6 +266,16 @@ int main() {
         "assets/textures/facade3.jpg", "assets/textures/facade4.jpg", "assets/textures/facade5.jpg"
     });
 
+    // The controllable bot (Lab 4 skinning) and its controller
+    Bot bot;
+    if (!bot.initialize(findFile("assets/models/bot/bot.gltf"),
+                        findFile("shaders/bot.vert"), findFile("shaders/bot.frag"),
+                        findFile("shaders/bot_depth.vert"), findFile("shaders/depth.frag"))) {
+        std::cerr << "Could not set up the bot (is assets/models/bot/bot.gltf + bot.bin in place?)\n";
+        return -1;
+    }
+    Player player;
+
     // Uniform locations
     GLint bModelLoc      = glGetUniformLocation(buildingProg, "model");
     GLint bViewLoc       = glGetUniformLocation(buildingProg, "view");
@@ -268,6 +299,7 @@ int main() {
     const glm::vec3 lightDir = glm::normalize(glm::vec3(0.45f, 0.8f, 0.35f));
     const glm::vec3 lightColor(1.1f, 1.15f, 1.35f);
     const glm::vec3 fogColor(0.03f, 0.04f, 0.08f);
+    const float fogDensity = 0.0028f;
 
     double lastTime = glfwGetTime();
     double fpsAccumTime = 0.0;
@@ -278,7 +310,18 @@ int main() {
         float dt = static_cast<float>(now - lastTime);
         lastTime = now;
 
-        gCam.processKeyboard(window, dt);
+        // ---- input + simulation ----
+        gCam.processTurnKeys(window, dt);                 // arrow keys turn the camera in both modes
+        if (gTeleportRequest) { player.teleportTo(gCam.pos, city); gTeleportRequest = false; }
+        if (gFollowCam) {
+            player.update(readPlayerInput(window), gCam, city, dt);   // WASD drives the bot
+            player.placeFollowCamera(gCam, city);
+        } else {
+            gCam.processKeyboard(window, dt);                          // WASD/QE fly the camera
+            player.update(PlayerInput(), gCam, city, dt);              // the bot just stands there
+        }
+        bot.setPose(player.animPhase, player.blend);
+        glm::mat4 botModel = bot.modelMatrix(player.pos, player.heading);
         city.updateChunks(gCam.pos);
 
         glm::mat4 lightSpace = computeSnappedLightSpaceMatrix(gCam.pos, lightDir, 240.0f, shadowRes);
@@ -290,6 +333,7 @@ int main() {
         glUseProgram(depthProg);
         glUniformMatrix4fv(dLightSpaceLoc, 1, GL_FALSE, &lightSpace[0][0]);
         city.render(depthProg, dModelLoc, -1, -1);
+        bot.renderDepth(botModel, lightSpace);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
         // Pass 2: main render (street slab + chunks)
@@ -309,7 +353,7 @@ int main() {
         glUniform3fv(bLightDirLoc, 1, &lightDir[0]);
         glUniform3fv(bLightColLoc, 1, &lightColor[0]);
         glUniform3fv(bFogColLoc, 1, &fogColor[0]);
-        glUniform1f(bFogDensLoc, 0.0028f);
+        glUniform1f(bFogDensLoc, fogDensity);
         glUniform1i(bStyleLoc, gFacadeStyle);
 
         glActiveTexture(GL_TEXTURE0);
@@ -341,13 +385,20 @@ int main() {
         // Buildings
         city.render(buildingProg, bModelLoc, bTexLayerLoc, bIsGlassLoc);
 
+        // The bot, lit/shadowed/fogged like the buildings
+        SceneLighting sl;
+        sl.view = view; sl.projection = proj; sl.lightSpace = lightSpace;
+        sl.cameraPos = gCam.pos; sl.lightDir = lightDir; sl.lightColor = lightColor;
+        sl.fogColor = fogColor; sl.fogDensity = fogDensity; sl.shadowMap = depthTex;
+        bot.render(botModel, sl);
+
         // FPS in window title
         ++fpsFrames;
         fpsAccumTime += dt;
         if (fpsAccumTime >= 1.0) {
             double fps = fpsFrames / fpsAccumTime;
             std::ostringstream title;
-            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS";
+            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera");
             glfwSetWindowTitle(window, title.str().c_str());
             fpsFrames = 0;
             fpsAccumTime = 0.0;
@@ -357,6 +408,7 @@ int main() {
         glfwPollEvents();
     }
 
+    bot.cleanup();
     city.cleanup();
     glDeleteTextures(1, &facadeArray);
     glDeleteTextures(1, &depthTex);
