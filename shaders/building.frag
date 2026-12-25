@@ -17,11 +17,12 @@ uniform int   facadeStyle;    // 0 = night windows + facade detail, 1 = raw faca
 uniform vec3  cameraPos;
 uniform vec3  lightDir;       // unit vector pointing TOWARDS the light (moon)
 uniform vec3  lightColor;
-uniform vec3  fogColor;       // display-space colour, same as the clear colour
+uniform vec3  fogColor;       // LINEAR colour, same as the clear colour of the HDR scene buffer
 uniform float fogDensity;
 
 out vec4 fragColor;
 
+const float kWindowGlow = 2.2;   // lit windows are HDR light sources (> 1.0), which is what makes them bloom
 const float kTileSize  = 24.0;  // world units covered by one facade image
 const float kStreetGap = 40.0;  // must match CityManager: street centre lines at multiples of 40
 
@@ -149,7 +150,7 @@ void main() {
 
             vec3 glassDark = tower ? vec3(0.004, 0.010, 0.025) : vec3(0.006, 0.010, 0.022);
             albedo = mix(albedo, glassDark, win);
-            if (lit) emissive = litCol * win;
+            if (lit) emissive = litCol * win * kWindowGlow;
             specAmt   = mix(0.05, 0.9, win);
             shininess = mix(32.0, 180.0, win);
             mirror    = win * (tower ? 0.9 : 0.35);
@@ -172,8 +173,8 @@ void main() {
     float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
     col += fakeSky(reflect(-V, N), L) * fres * mirror * 3.0;
 
-    // ---- gamma, then exponential-squared fog toward the clear colour ----
-    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+    // ---- exponential-squared fog toward the clear colour. The output stays LINEAR and unclamped (HDR):
+    //      exposure, tone mapping and gamma are applied once, in post_composite.frag ----
     float d   = distance(cameraPos, vWorld);
     float fog = 1.0 - exp(-pow(d * fogDensity, 2.0));
     fragColor = vec4(mix(col, fogColor, clamp(fog, 0.0, 1.0)), 1.0);

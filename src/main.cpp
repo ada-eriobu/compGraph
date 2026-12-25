@@ -16,6 +16,7 @@
 #define TINYGLTF_NO_STB_IMAGE_WRITE
 #include "Bot.h"
 #include "Player.h"
+#include "PostProcess.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,7 @@ Camera gCam;
 bool gCursorCaptured = true;
 int  gFacadeStyle = 0;   // see keyCallback (key B)
 bool gFollowCam = true;  // F: third-person follow camera <-> free-fly camera
+bool gBloomOn = true;            // key 1
 bool gTeleportRequest = false;   // G (free-fly only): bring the bot to the camera
 
 // Looks for a file relative to the working directory and a few parent folders.
@@ -76,6 +78,7 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
     }
     if (key == GLFW_KEY_F && action == GLFW_PRESS) gFollowCam = !gFollowCam;
     if (key == GLFW_KEY_G && action == GLFW_PRESS && !gFollowCam) gTeleportRequest = true;
+    if (key == GLFW_KEY_1 && action == GLFW_PRESS) gBloomOn = !gBloomOn;
     if (key == GLFW_KEY_B && action == GLFW_PRESS) {
         gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
     }
@@ -276,6 +279,11 @@ int main() {
     }
     Player player;
 
+    // HDR scene buffer + bloom + tone mapping
+    PostProcess post;
+    if (!post.initialize(findFile("shaders/fullscreen.vert"), findFile("shaders/bloom_down.frag"),
+                         findFile("shaders/bloom_up.frag"), findFile("shaders/post_composite.frag"))) return -1;
+
     // Uniform locations
     GLint bModelLoc      = glGetUniformLocation(buildingProg, "model");
     GLint bViewLoc       = glGetUniformLocation(buildingProg, "view");
@@ -298,7 +306,9 @@ int main() {
 
     const glm::vec3 lightDir = glm::normalize(glm::vec3(0.45f, 0.8f, 0.35f));
     const glm::vec3 lightColor(1.1f, 1.15f, 1.35f);
-    const glm::vec3 fogColor(0.03f, 0.04f, 0.08f);
+    // The scene buffer is linear HDR now, so the fog/background colour must be linear too.
+    // (The old display-space value 0.03,0.04,0.08 converted with gamma 2.2 keeps the horizon looking the same.)
+    const glm::vec3 fogColor = glm::pow(glm::vec3(0.03f, 0.04f, 0.08f), glm::vec3(2.2f));
     const float fogDensity = 0.0028f;
 
     double lastTime = glfwGetTime();
@@ -334,10 +344,12 @@ int main() {
         glUniformMatrix4fv(dLightSpaceLoc, 1, GL_FALSE, &lightSpace[0][0]);
         city.render(depthProg, dModelLoc, -1, -1);
         bot.renderDepth(botModel, lightSpace);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
 
         // Pass 2: main render (street slab + chunks)
-        glViewport(0, 0, gWinW, gWinH);
+        post.resize(gWinW, gWinH);                    // no-op unless the window changed size
+        post.bloomEnabled = gBloomOn;
+        post.bindScene();                             // from here on we draw into the HDR texture, not the window
         glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -392,13 +404,15 @@ int main() {
         sl.fogColor = fogColor; sl.fogDensity = fogDensity; sl.shadowMap = depthTex;
         bot.render(botModel, sl);
 
+        post.present(gWinW, gWinH);                  // bloom + tone mapping -> window
+
         // FPS in window title
         ++fpsFrames;
         fpsAccumTime += dt;
         if (fpsAccumTime >= 1.0) {
             double fps = fpsFrames / fpsAccumTime;
             std::ostringstream title;
-            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera");
+            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off");
             glfwSetWindowTitle(window, title.str().c_str());
             fpsFrames = 0;
             fpsAccumTime = 0.0;
@@ -408,6 +422,7 @@ int main() {
         glfwPollEvents();
     }
 
+    post.cleanup();
     bot.cleanup();
     city.cleanup();
     glDeleteTextures(1, &facadeArray);

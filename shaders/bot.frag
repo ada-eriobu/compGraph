@@ -10,7 +10,7 @@ uniform float glow;              // > 0 on the glowing joints
 uniform vec3  cameraPos;
 uniform vec3  lightDir;          // towards the moon
 uniform vec3  lightColor;
-uniform vec3  fogColor;          // display-space colour (same as the clear colour)
+uniform vec3  fogColor;          // LINEAR colour (same as the clear colour of the HDR scene buffer)
 uniform float fogDensity;
 
 out vec4 fragColor;
@@ -52,9 +52,9 @@ void main() {
     col += vec3(0.10, 0.40, 0.60) * rim * 0.6;
 
     // Glowing joints (these will bloom once the post-processing pass is in)
-    col += vec3(0.10, 0.85, 1.00) * glow * 0.7;
+    col += vec3(0.10, 0.85, 1.00) * glow * 2.5;
 
-    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+    // output stays linear HDR: tone mapping + gamma happen in post_composite.frag
     float d   = distance(cameraPos, vWorld);
     float fog = 1.0 - exp(-pow(d * fogDensity, 2.0));
     fragColor = vec4(mix(col, fogColor, clamp(fog, 0.0, 1.0)), 1.0);

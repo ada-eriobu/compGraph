@@ -49,6 +49,7 @@ add_executable(final_project
         render/shader.cpp
         src/bot.h
         src/Player.h
+        src/PostProcess.h
 )
 
 target_include_directories(final_project PRIVATE
