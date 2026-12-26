@@ -3,12 +3,15 @@
 // PostProcess: everything that happens between "the scene is drawn" and "pixels reach the screen".
 //
 //   1. The scene is rendered into a 16-bit float framebuffer (so colours can be brighter than 1.0).
-//   2. Bloom: bright parts are extracted and blurred with a chain of progressively smaller textures.
+//   2. SSAO: the scene pass also writes view-space normals (second render target). From depth + normals
+//      the occlusion pass estimates how hidden each pixel is, a depth-aware blur removes the noise, and the
+//      composite darkens the scene by that amount (crevices, building bases, under the bot).
+//   3. Bloom: bright parts are extracted and blurred with a chain of progressively smaller textures.
 //        down:  scene -> level 0 (half res, thresholded) -> level 1 -> ... -> level N-1   (13-tap filter)
 //        up:    level N-1 -> level N-2 -> ... -> level 0, each step ADDED onto the larger level (tent filter)
 //      Small levels give wide, soft glow; large levels give tight glow; their sum looks like real light scatter.
 //      (Technique: Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014.)
-//   3. Composite: scene + bloom -> exposure -> filmic tone mapping -> gamma -> default framebuffer.
+//   4. Composite: scene * AO + bloom -> exposure -> filmic tone mapping -> gamma -> default framebuffer.
 //
 // The depth buffer is a texture (sceneDepth) so that screen-space ambient occlusion can read it later.
 // ---------------------------------------------------------------------------
@@ -16,9 +19,14 @@
 #include <glm/glm.hpp>
 #include <render/shader.h>
 
+#include <glm/gtc/type_ptr.hpp>
+
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <random>
 #include <string>
+#include <vector>
 
 struct PostProcess {
     // ---- settings, changed at runtime from main.cpp ----
@@ -29,27 +37,71 @@ struct PostProcess {
     float bloomIntensity = 0.18f;
     float bloomRadius    = 1.0f;
 
+    // ---- SSAO ----
+    bool  ssaoEnabled = true;
+    bool  aoDebug     = false;     // show only the occlusion buffer
+    float aoRadius    = 4.0f;      // world units: how far from a surface occluders are searched for
+    float aoBias      = 0.10f;     // world units
+    float aoPower     = 3.0f;      // contrast
+
     static constexpr int kMaxLevels = 7;
+    static constexpr int kKernel    = 16;
 
     int    width = 0, height = 0, levels = 0;
-    GLuint sceneFBO = 0, sceneColor = 0, sceneDepth = 0;
+    GLuint sceneFBO = 0, sceneColor = 0, sceneDepth = 0, sceneNormal = 0;
+    GLuint aoTex[2] = {}, aoFBO[2] = {};     // [0] raw SSAO, [1] blurred
+    GLuint noiseTex = 0;
+    glm::vec3 kernel[kKernel];
     GLuint bloomTex[kMaxLevels] = {}, bloomFBO[kMaxLevels] = {};
     int    levelW[kMaxLevels] = {}, levelH[kMaxLevels] = {};
 
     GLuint vao = 0;   // empty VAO: the fullscreen triangle has no vertex data
-    GLuint progDown = 0, progUp = 0, progComposite = 0;
+    GLuint progDown = 0, progUp = 0, progComposite = 0, progSSAO = 0, progBlur = 0;
 
     bool initialize(const std::string& fullscreenVert, const std::string& downFrag,
-                    const std::string& upFrag, const std::string& compositeFrag) {
+                    const std::string& upFrag, const std::string& compositeFrag,
+                    const std::string& ssaoFrag, const std::string& blurFrag) {
         progDown      = LoadShadersFromFile(fullscreenVert.c_str(), downFrag.c_str());
         progUp        = LoadShadersFromFile(fullscreenVert.c_str(), upFrag.c_str());
         progComposite = LoadShadersFromFile(fullscreenVert.c_str(), compositeFrag.c_str());
-        if (!progDown || !progUp || !progComposite) {
+        progSSAO      = LoadShadersFromFile(fullscreenVert.c_str(), ssaoFrag.c_str());
+        progBlur      = LoadShadersFromFile(fullscreenVert.c_str(), blurFrag.c_str());
+        if (!progDown || !progUp || !progComposite || !progSSAO || !progBlur) {
             std::cerr << "Failed to load post-processing shaders\n";
             return false;
         }
         glGenVertexArrays(1, &vao);
+        buildKernelAndNoise();
         return true;
+    }
+
+    // 16 random points in the unit hemisphere (z up), pushed towards the centre so that nearby occluders count more,
+    // and a 4x4 texture of random rotation vectors that turns the banding of a fixed kernel into fine noise.
+    void buildKernelAndNoise() {
+        std::mt19937 rng(1234);                       // fixed seed: the same look on every run
+        std::uniform_real_distribution<float> U(0.0f, 1.0f);
+        for (int i = 0; i < kKernel; ++i) {
+            glm::vec3 v(U(rng) * 2.0f - 1.0f, U(rng) * 2.0f - 1.0f, U(rng));   // hemisphere: z >= 0
+            v = glm::normalize(v) * U(rng);
+            float t = float(i) / float(kKernel);
+            v *= 0.1f + 0.9f * t * t;                 // most samples close to the surface
+            kernel[i] = v;
+        }
+        std::vector<float> noise(4 * 4 * 4);
+        for (int i = 0; i < 16; ++i) {
+            noise[i * 4 + 0] = U(rng) * 2.0f - 1.0f;
+            noise[i * 4 + 1] = U(rng) * 2.0f - 1.0f;
+            noise[i * 4 + 2] = 0.0f;
+            noise[i * 4 + 3] = 0.0f;
+        }
+        glGenTextures(1, &noiseTex);
+        glBindTexture(GL_TEXTURE_2D, noiseTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 4, 4, 0, GL_RGBA, GL_FLOAT, noise.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glBindTexture(GL_TEXTURE_2D, 0);
     }
 
     static GLuint makeTexture(int w, int h, GLint internalFormat, GLenum format, GLenum type, GLint filter) {
@@ -77,7 +129,13 @@ struct PostProcess {
         if (sceneFBO)   glDeleteFramebuffers(1, &sceneFBO);
         if (sceneColor) glDeleteTextures(1, &sceneColor);
         if (sceneDepth) glDeleteTextures(1, &sceneDepth);
-        sceneFBO = sceneColor = sceneDepth = 0;
+        if (sceneNormal) glDeleteTextures(1, &sceneNormal);
+        sceneFBO = sceneColor = sceneDepth = sceneNormal = 0;
+        for (int i = 0; i < 2; ++i) {
+            if (aoFBO[i]) glDeleteFramebuffers(1, &aoFBO[i]);
+            if (aoTex[i]) glDeleteTextures(1, &aoTex[i]);
+            aoFBO[i] = aoTex[i] = 0;
+        }
         for (int i = 0; i < levels; ++i) {
             glDeleteFramebuffers(1, &bloomFBO[i]);
             glDeleteTextures(1, &bloomTex[i]);
@@ -98,7 +156,21 @@ struct PostProcess {
         glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColor, 0);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sceneDepth, 0);
+        // second colour target: view-space normals, written by the scene shaders (location = 1)
+        sceneNormal = makeTexture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, sceneNormal, 0);
+        const GLenum sceneBuffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+        glDrawBuffers(2, sceneBuffers);
         complete("scene");
+
+        // SSAO targets: one channel is enough
+        for (int i = 0; i < 2; ++i) {
+            aoTex[i] = makeTexture(w, h, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR);
+            glGenFramebuffers(1, &aoFBO[i]);
+            glBindFramebuffer(GL_FRAMEBUFFER, aoFBO[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aoTex[i], 0);
+            complete("ssao");
+        }
 
         // Bloom chain: half resolution first, then halve until the level would get tiny
         int bw = std::max(1, w / 2), bh = std::max(1, h / 2);
@@ -124,10 +196,41 @@ struct PostProcess {
     void drawFullscreen() const { glDrawArrays(GL_TRIANGLES, 0, 3); }
 
     // Bloom + tone mapping, written to the default framebuffer (the window)
-    void present(int outW, int outH) {
+    void present(int outW, int outH, const glm::mat4& proj) {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glBindVertexArray(vao);
+
+        // ---- SSAO: raw occlusion -> depth-aware blur ----
+        const bool doAO = ssaoEnabled;
+        if (doAO) {
+            glBindFramebuffer(GL_FRAMEBUFFER, aoFBO[0]);
+            glViewport(0, 0, width, height);
+            glUseProgram(progSSAO);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, sceneDepth);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, sceneNormal);
+            glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, noiseTex);
+            glUniform1i(glGetUniformLocation(progSSAO, "uDepth"), 0);
+            glUniform1i(glGetUniformLocation(progSSAO, "uNormal"), 1);
+            glUniform1i(glGetUniformLocation(progSSAO, "uNoise"), 2);
+            glUniform3fv(glGetUniformLocation(progSSAO, "uKernel"), kKernel, glm::value_ptr(kernel[0]));
+            glUniformMatrix4fv(glGetUniformLocation(progSSAO, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
+            glUniform2f(glGetUniformLocation(progSSAO, "uNoiseScale"), width / 4.0f, height / 4.0f);
+            glUniform1f(glGetUniformLocation(progSSAO, "uRadius"), aoRadius);
+            glUniform1f(glGetUniformLocation(progSSAO, "uBias"), aoBias);
+            glUniform1f(glGetUniformLocation(progSSAO, "uPower"), aoPower);
+            drawFullscreen();
+
+            glBindFramebuffer(GL_FRAMEBUFFER, aoFBO[1]);
+            glUseProgram(progBlur);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, aoTex[0]);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, sceneDepth);
+            glUniform1i(glGetUniformLocation(progBlur, "uAO"), 0);
+            glUniform1i(glGetUniformLocation(progBlur, "uDepth"), 1);
+            glUniform2f(glGetUniformLocation(progBlur, "uTexel"), 1.0f / width, 1.0f / height);
+            glUniformMatrix4fv(glGetUniformLocation(progBlur, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
+            drawFullscreen();
+        }
 
         const bool doBloom = bloomEnabled && levels > 0;
         if (doBloom) {
@@ -175,6 +278,11 @@ struct PostProcess {
         glBindTexture(GL_TEXTURE_2D, sceneColor);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, doBloom ? bloomTex[0] : sceneColor);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, doAO ? aoTex[1] : sceneColor);
+        glUniform1i(glGetUniformLocation(progComposite, "uAO"), 2);
+        glUniform1i(glGetUniformLocation(progComposite, "uAOOn"), doAO ? 1 : 0);
+        glUniform1i(glGetUniformLocation(progComposite, "uAODebug"), (doAO && aoDebug) ? 1 : 0);
         glUniform1i(glGetUniformLocation(progComposite, "uScene"), 0);
         glUniform1i(glGetUniformLocation(progComposite, "uBloom"), 1);
         glUniform1i(glGetUniformLocation(progComposite, "uBloomOn"), doBloom ? 1 : 0);
@@ -194,5 +302,8 @@ struct PostProcess {
         glDeleteProgram(progDown);
         glDeleteProgram(progUp);
         glDeleteProgram(progComposite);
+        glDeleteProgram(progSSAO);
+        glDeleteProgram(progBlur);
+        if (noiseTex) glDeleteTextures(1, &noiseTex);
     }
 };

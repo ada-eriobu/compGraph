@@ -36,6 +36,8 @@ bool gCursorCaptured = true;
 int  gFacadeStyle = 0;   // see keyCallback (key B)
 bool gFollowCam = true;  // F: third-person follow camera <-> free-fly camera
 bool gBloomOn = true;            // key 1
+bool gSSAOOn  = true;            // key 2
+bool gAODebug = false;           // key 3: show only the occlusion buffer
 bool gTeleportRequest = false;   // G (free-fly only): bring the bot to the camera
 
 // Looks for a file relative to the working directory and a few parent folders.
@@ -79,6 +81,8 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
     if (key == GLFW_KEY_F && action == GLFW_PRESS) gFollowCam = !gFollowCam;
     if (key == GLFW_KEY_G && action == GLFW_PRESS && !gFollowCam) gTeleportRequest = true;
     if (key == GLFW_KEY_1 && action == GLFW_PRESS) gBloomOn = !gBloomOn;
+    if (key == GLFW_KEY_2 && action == GLFW_PRESS) gSSAOOn = !gSSAOOn;
+    if (key == GLFW_KEY_3 && action == GLFW_PRESS) gAODebug = !gAODebug;
     if (key == GLFW_KEY_B && action == GLFW_PRESS) {
         gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
     }
@@ -282,7 +286,8 @@ int main() {
     // HDR scene buffer + bloom + tone mapping
     PostProcess post;
     if (!post.initialize(findFile("shaders/fullscreen.vert"), findFile("shaders/bloom_down.frag"),
-                         findFile("shaders/bloom_up.frag"), findFile("shaders/post_composite.frag"))) return -1;
+                         findFile("shaders/bloom_up.frag"), findFile("shaders/post_composite.frag"),
+                         findFile("shaders/ssao.frag"), findFile("shaders/ssao_blur.frag"))) return -1;
 
     // Uniform locations
     GLint bModelLoc      = glGetUniformLocation(buildingProg, "model");
@@ -349,6 +354,8 @@ int main() {
         // Pass 2: main render (street slab + chunks)
         post.resize(gWinW, gWinH);                    // no-op unless the window changed size
         post.bloomEnabled = gBloomOn;
+        post.ssaoEnabled  = gSSAOOn;
+        post.aoDebug      = gAODebug;
         post.bindScene();                             // from here on we draw into the HDR texture, not the window
         glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -404,7 +411,7 @@ int main() {
         sl.fogColor = fogColor; sl.fogDensity = fogDensity; sl.shadowMap = depthTex;
         bot.render(botModel, sl);
 
-        post.present(gWinW, gWinH);                  // bloom + tone mapping -> window
+        post.present(gWinW, gWinH, proj);                  // bloom + tone mapping -> window
 
         // FPS in window title
         ++fpsFrames;
@@ -412,7 +419,7 @@ int main() {
         if (fpsAccumTime >= 1.0) {
             double fps = fpsFrames / fpsAccumTime;
             std::ostringstream title;
-            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off");
+            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off") << " | ssao " << (gSSAOOn ? "on" : "off");
             glfwSetWindowTitle(window, title.str().c_str());
             fpsFrames = 0;
             fpsAccumTime = 0.0;

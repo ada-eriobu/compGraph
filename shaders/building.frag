@@ -2,6 +2,7 @@
 
 in vec3 vWorld;
 in vec3 vNormal;
+in vec3 vViewNormal;
 in vec4 vLightPos;
 flat in vec3 vCenter;
 flat in vec3 vHalf;
@@ -20,7 +21,8 @@ uniform vec3  lightColor;
 uniform vec3  fogColor;       // LINEAR colour, same as the clear colour of the HDR scene buffer
 uniform float fogDensity;
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;     // linear HDR colour
+layout(location = 1) out vec4 fragNormal;    // view-space normal (for SSAO)
 
 const float kWindowGlow = 2.2;   // lit windows are HDR light sources (> 1.0), which is what makes them bloom
 const float kTileSize  = 24.0;  // world units covered by one facade image
@@ -67,7 +69,7 @@ vec3 groundAlbedo(vec2 p) {
     float dx = abs(fract(p.x / kStreetGap + 0.5) - 0.5) * kStreetGap;  // distance to nearest x = k*40 line
     float dz = abs(fract(p.y / kStreetGap + 0.5) - 0.5) * kStreetGap;
     float d  = min(dx, dz);
-    vec3 col = (d < 5.0) ? vec3(0.016, 0.016, 0.020) : vec3(0.070, 0.072, 0.080);
+    vec3 col = (d < 5.0) ? vec3(0.030, 0.030, 0.036) : vec3(0.100, 0.104, 0.115);
     if (abs(d - 5.0) < 0.25) col = vec3(0.14);                           // kerb
 
     bool alongZ = dx < 0.18 && dz > 6.0;                                 // lane line of a street running along z
@@ -162,7 +164,8 @@ void main() {
     float sh   = shadowFactor(N, L);
     float ndl  = max(dot(N, L), 0.0);
     vec3  moon = lightColor * 0.45;
-    vec3  amb  = mix(vec3(0.012, 0.014, 0.024), vec3(0.030, 0.040, 0.075), N.y * 0.5 + 0.5);
+    // City skyglow: a lit city never gets truly dark. This is the light that ambient occlusion modulates.
+    vec3  amb  = mix(vec3(0.040, 0.046, 0.075), vec3(0.100, 0.130, 0.220), N.y * 0.5 + 0.5);
     if (facadeStyle == 1 && isGround == 0) amb *= 2.5;                           // raw facades need a bit more fill to be readable
 
     vec3 H2   = normalize(L + V);
@@ -177,5 +180,6 @@ void main() {
     //      exposure, tone mapping and gamma are applied once, in post_composite.frag ----
     float d   = distance(cameraPos, vWorld);
     float fog = 1.0 - exp(-pow(d * fogDensity, 2.0));
-    fragColor = vec4(mix(col, fogColor, clamp(fog, 0.0, 1.0)), 1.0);
+    fragColor  = vec4(mix(col, fogColor, clamp(fog, 0.0, 1.0)), 1.0);
+    fragNormal = vec4(normalize(vViewNormal), 1.0);
 }

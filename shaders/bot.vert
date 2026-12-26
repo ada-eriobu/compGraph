@@ -14,6 +14,7 @@ uniform mat4 jointMatrices[64];          // globalJointTransform * inverseBindMa
 
 out vec3 vWorld;
 out vec3 vNormal;
+out vec3 vViewNormal;
 out vec4 vLightPos;
 
 void main() {
@@ -27,6 +28,7 @@ void main() {
     vec4 world = model * (skin * vec4(aPos, 1.0));
     vWorld    = world.xyz;
     vNormal   = normalize(mat3(model) * (mat3(skin) * aNormal));   // model has uniform scale, so this is safe
+    vViewNormal = mat3(view) * vNormal;
     vLightPos = lightSpaceMatrix * world;
     gl_Position = projection * view * world;
 }
