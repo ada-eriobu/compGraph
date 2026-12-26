@@ -1,0 +1,89 @@
+The concept
+
+A neon city at night, infinite in every direction. The bot runs through the streets with
+a follow camera, and a free-fly mode lets you look around.
+
+Requirement	Plan
+Q1 basics	City geometry and facade textures from Lab 2. The shadow map comes from Lab 3. Skinned bot plus moving objects (cars, drones) from Lab 4. The camera needs rewriting (see below).
+Infinite scene	Chunk system: the world is tiles around the camera. Each tile's buildings come from a hash of its (x, z) coordinates, so a tile looks identical when you return. Add fog to hide pop-in. This covers foreground objects, not just the sky.
+Bloom and SSAO	Render to an HDR framebuffer. Bloom: bright-pass, ping-pong blur, composite. SSAO: depth and normals, hemisphere kernel, blur.
+Ray tracing, group 1	Mirror reflection on glass facades and street puddles.
+Ray tracing, group 2	Soft shadows from sampling an area light.
+Interactive rate	Trace at reduced resolution, multithreaded, only for flagged pixels, and only against nearby chunks. Upload the result as a texture and blend it in.
+
+Bloom suits the neon signs and lit windows.
+SSAO suits the dark gaps between towers.
+Ray-traced reflections suit mirror-glass towers and wet streets.
+Ray tracing is cheap here, because buildings are axis-aligned boxes. You get ray-box intersection and a simple grid lookup instead of a heavy triangle BVH.
+
+Controls
+W/A/S/D: move relative to the camera.
+Shift: sprint.
+Mouse or arrow keys: orbit the camera.
+F: switch between the follow camera and free-fly.
+G (free-fly only): bring the bot to the camera.
+B: cycle building styles.
+Tab: release the mouse.
+
+How it works
+HDR scene. The scene now renders into a 16-bit float texture, so lit windows and the
+bot's joints can be brighter than 1.0. All scene shaders now output linear, unclamped
+colour, with no gamma of their own.
+
+Bloom chain. The first pass keeps only pixels above a brightness threshold, at half
+resolution. It then halves down through 7 levels (13-tap filter), and each level is
+blurred back up and added onto the next larger one. That gives both tight and wide glow.
+
+Composite. Scene plus bloom goes through exposure, a filmic tone curve, gamma and a tiny
+dither, which stops banding in the dark gradients, then to the screen.
+
+the bloom is based on Jimenez's SIGGRAPH 2014 Call of Duty talk, and the tone curve is
+Narkowicz's fit of the ACES curve. The code is my own implementation of those published
+techniques.
+
+SSAO:
+Extra output from the scene shaders. They also write a view-space normal into a second
+render target. That's more reliable than guessing normals from depth.
+
+SSAO pass. It reconstructs each pixel's position from the depth texture and samples a
+16-point hemisphere above the surface. A tiled 4×4 rotation texture decorrelates the
+samples, and a depth-aware blur removes the noise.
+
+Applied in the composite. At night the ambient light is tiny, so occlusion applied only
+to ambient would be invisible. Instead I multiply it onto the scene, protecting the bright
+emissive pixels so lit windows don't get dirty-looking corners.
+
+How it works
+Extra render target. The scene and bot shaders now write a second output, a view-space normal.
+
+Occlusion pass. It rebuilds each pixel's position from the depth texture and samples 16 points
+in a hemisphere above the surface. A tiled 4×4 rotation texture varies the sample orientation,
+and each sample counts as occluded if geometry in front of it hides it.
+
+Blur. A 4×4 depth-aware blur removes the noise without smearing occlusion across edges.
+
+Composite. The occlusion multiplies the scene. Bright emissive pixels are exempt, so lit windows
+don't get dirty corners.
+
+What to know
+At night, the lit effect is subtle. In the lit shots SSAO is clear at wall bases, sidewalk corners
+and under the bot, but it only changes about 1% of pixels noticeably, because the city is mostly
+flat walls. The occlusion buffer view (ssao_buffer_only.png) shows it much more clearly, so use
+that in the report next to the lit before/after.
+
+I changed the lighting to make AO matter. At night almost all the light was the moon plus windows,
+leaving nothing for AO to modulate. I added a city skyglow ambient (about 3× the old ambient) and
+lifted the near-black asphalt slightly. The street is now more readable overall.
+
+Tuning. The default radius is 4 units and the contrast power is 3.0. A radius of 8 produced streaks
+around the bot's legs, so I stayed below it.
+
+Resize test. I stress-tested resizing, including odd sizes and a tiny 33×17 window. Both the HDR and
+SSAO targets rebuild without incomplete framebuffers or GL errors.
+
+For the report
+Credit the technique in your acknowledgements: this is hemisphere-kernel SSAO in the style of Crytek
+and Chapman. The code is my implementation, but you need to be able to explain every part of it.
+
+Performance: SSAO runs at full resolution with 16 samples. If your GPU struggles to stay above 15 FPS,
+tell me and I'll add a half-resolution mode.
