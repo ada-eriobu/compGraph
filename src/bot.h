@@ -373,6 +373,43 @@ struct Bot {
         return m;
     }
 
+
+    // ---- Proxy geometry for the ray tracer ---------------------------------------------------------
+    // The skinned mesh cannot be traced directly, so the bot is approximated by 14 capsules (a segment swept by a sphere)
+    // between joints plus a head sphere. Radii (rig units) were fitted to the real skinned vertices: each vertex was
+    // assigned to the bone it is skinned to, and the radius is the 90th percentile of its distance to that bone's segment.
+    // Over a stride cycle the capsules cover ~94% of the vertices and their surface stays within ~0.9 units
+    // (median) of the true mesh, which is plenty for a reflection.
+    struct CapsuleDef { int jointA, jointB; float radius; };
+    static constexpr int kNumBodyCapsules = 14;
+    static constexpr CapsuleDef kBodyCapsules[kNumBodyCapsules] = {
+        { 0, 11, 6.40f},                                       // torso: hips -> neck
+        {11, 12, 2.24f},                                       // neck
+        { 1,  2, 3.81f}, { 2,  3, 2.45f}, { 3,  4, 2.28f},     // left thigh, shin, foot
+        { 5,  6, 3.83f}, { 6,  7, 2.46f}, { 7,  8, 2.28f},     // right thigh, shin, foot
+        {14, 15, 2.14f}, {15, 16, 1.86f}, {16, 18, 3.30f},     // left upper arm, forearm, hand
+        {20, 21, 2.14f}, {21, 22, 1.86f}, {22, 24, 3.30f},     // right upper arm, forearm, hand
+    };
+    static constexpr int   kHeadJoint  = 12;
+    static constexpr float kHeadLocal[3] = {-0.05f, 1.36f, 2.15f};   // head centre, in the head joint's space
+    static constexpr float kHeadRadius = 4.43f;
+
+    // World-space capsules for the current pose. A.xyz/B.xyz = segment ends, A.w = radius (world units).
+    void getCapsules(const glm::mat4& modelM, std::vector<glm::vec4>& A, std::vector<glm::vec4>& B) const {
+        A.clear(); B.clear();
+        if (skinObjects.empty()) return;
+        const std::vector<glm::mat4>& gj = skinObjects[0].globalJointTransforms;   // joint -> rig space (current pose)
+        for (const CapsuleDef& c : kBodyCapsules) {
+            glm::vec3 pa = glm::vec3(modelM * gj[c.jointA][3]);                      // column 3 = the joint's position
+            glm::vec3 pb = glm::vec3(modelM * gj[c.jointB][3]);
+            A.push_back(glm::vec4(pa, c.radius * kScale));
+            B.push_back(glm::vec4(pb, 0.0f));
+        }
+        glm::vec3 head = glm::vec3(modelM * gj[kHeadJoint] * glm::vec4(kHeadLocal[0], kHeadLocal[1], kHeadLocal[2], 1.0f));
+        A.push_back(glm::vec4(head, kHeadRadius * kScale));
+        B.push_back(glm::vec4(head, 0.0f));
+    }
+
     // =============================================================================================
     //  Loading and GL buffers (Lab 4, plus per-material colour)
     // =============================================================================================

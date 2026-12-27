@@ -6,6 +6,10 @@
 //   2. SSAO: the scene pass also writes view-space normals (second render target). From depth + normals
 //      the occlusion pass estimates how hidden each pixel is, a depth-aware blur removes the noise, and the
 //      composite darkens the scene by that amount (crevices, building bases, under the bot).
+//   2b. Ray-traced reflections (rt_reflect.frag): for every mirror-like pixel one ray is traced through the city, the bot and
+//      the sky, and its light is added to the HDR scene before bloom, so reflected windows glow too.
+//   2c. Moonlight: the scene pass stores the moon's light separately (unshadowed). rt_shadow.frag traces 16 rays per pixel to the
+//      moon treated as an area light -> soft shadow visibility, blurred, then moon_resolve.frag adds moonlight * visibility.
 //   3. Bloom: bright parts are extracted and blurred with a chain of progressively smaller textures.
 //        down:  scene -> level 0 (half res, thresholded) -> level 1 -> ... -> level N-1   (13-tap filter)
 //        up:    level N-1 -> level N-2 -> ... -> level 0, each step ADDED onto the larger level (tent filter)
@@ -18,6 +22,7 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 #include <render/shader.h>
+#include "ShaderUtil.h"
 
 #include <glm/gtc/type_ptr.hpp>
 
@@ -37,6 +42,24 @@ struct PostProcess {
     float bloomIntensity = 0.18f;
     float bloomRadius    = 1.0f;
 
+    // ---- ray-traced reflections ----
+    bool rtEnabled = true;
+    struct RTParams {
+        glm::mat4 view = glm::mat4(1.0f);
+        glm::vec3 camPos = glm::vec3(0.0f), lightDir = glm::vec3(0, 1, 0), lightColor = glm::vec3(1.0f), fogColor = glm::vec3(0.0f);
+        float     fogDensity = 0.0f;
+        int       facadeStyle = 0;
+        GLuint    facadeArray = 0;
+        std::vector<glm::vec4> capA, capB;      // the bot as capsules (world space)
+        glm::vec4 botBound = glm::vec4(0.0f);   // sphere (xyz, radius) around the whole bot, for cheap rejection
+    } rt;
+
+    // ---- ray-traced soft shadows ----
+    bool  rtShadowsEnabled = true;     // false = use the shadow map instead
+    float lightTan         = 0.0384f;  // tan(2.2 degrees): angular radius of the moon's disc, bigger = softer shadows
+    bool  shadowDebug      = false;    // show only the soft-shadow visibility buffer
+    float rtGpuMs          = 0.0f;     // GPU time of all ray tracing passes, measured with timer queries (last completed frame)
+
     // ---- SSAO ----
     bool  ssaoEnabled = true;
     bool  aoDebug     = false;     // show only the occlusion buffer
@@ -49,6 +72,10 @@ struct PostProcess {
 
     int    width = 0, height = 0, levels = 0;
     GLuint sceneFBO = 0, sceneColor = 0, sceneDepth = 0, sceneNormal = 0;
+    GLuint sceneMoon = 0;                    // third colour target: unshadowed moonlight (rgb) + shadow-map visibility (a)
+    GLuint shTex[2] = {}, shFBO[2] = {};     // [0] raw ray-traced shadow visibility, [1] blurred
+    GLuint timerQuery[2] = {}; bool timerValid[2] = {false, false}; int timerIdx = 0;
+    GLuint rtFBO = 0;                        // draws into sceneColor only (additive), so depth/normal can be sampled safely
     GLuint aoTex[2] = {}, aoFBO[2] = {};     // [0] raw SSAO, [1] blurred
     GLuint noiseTex = 0;
     glm::vec3 kernel[kKernel];
@@ -56,21 +83,26 @@ struct PostProcess {
     int    levelW[kMaxLevels] = {}, levelH[kMaxLevels] = {};
 
     GLuint vao = 0;   // empty VAO: the fullscreen triangle has no vertex data
-    GLuint progDown = 0, progUp = 0, progComposite = 0, progSSAO = 0, progBlur = 0;
+    GLuint progDown = 0, progUp = 0, progComposite = 0, progSSAO = 0, progBlur = 0, progRT = 0, progRTShadow = 0, progMoon = 0;
 
     bool initialize(const std::string& fullscreenVert, const std::string& downFrag,
                     const std::string& upFrag, const std::string& compositeFrag,
-                    const std::string& ssaoFrag, const std::string& blurFrag) {
+                    const std::string& ssaoFrag, const std::string& blurFrag,
+                    const std::string& rtFrag, const std::string& rtShadowFrag, const std::string& moonFrag) {
         progDown      = LoadShadersFromFile(fullscreenVert.c_str(), downFrag.c_str());
         progUp        = LoadShadersFromFile(fullscreenVert.c_str(), upFrag.c_str());
         progComposite = LoadShadersFromFile(fullscreenVert.c_str(), compositeFrag.c_str());
         progSSAO      = LoadShadersFromFile(fullscreenVert.c_str(), ssaoFrag.c_str());
         progBlur      = LoadShadersFromFile(fullscreenVert.c_str(), blurFrag.c_str());
-        if (!progDown || !progUp || !progComposite || !progSSAO || !progBlur) {
+        progRT        = loadProgramWithIncludes(fullscreenVert, rtFrag);     // rt_reflect.frag uses #include
+        progRTShadow  = loadProgramWithIncludes(fullscreenVert, rtShadowFrag);
+        progMoon      = LoadShadersFromFile(fullscreenVert.c_str(), moonFrag.c_str());
+        if (!progDown || !progUp || !progComposite || !progSSAO || !progBlur || !progRT || !progRTShadow || !progMoon) {
             std::cerr << "Failed to load post-processing shaders\n";
             return false;
         }
         glGenVertexArrays(1, &vao);
+        glGenQueries(2, timerQuery);
         buildKernelAndNoise();
         return true;
     }
@@ -130,7 +162,15 @@ struct PostProcess {
         if (sceneColor) glDeleteTextures(1, &sceneColor);
         if (sceneDepth) glDeleteTextures(1, &sceneDepth);
         if (sceneNormal) glDeleteTextures(1, &sceneNormal);
-        sceneFBO = sceneColor = sceneDepth = sceneNormal = 0;
+        if (sceneMoon) glDeleteTextures(1, &sceneMoon);
+        sceneMoon = 0;
+        for (int i = 0; i < 2; ++i) {
+            if (shFBO[i]) glDeleteFramebuffers(1, &shFBO[i]);
+            if (shTex[i]) glDeleteTextures(1, &shTex[i]);
+            shFBO[i] = shTex[i] = 0;
+        }
+        if (rtFBO) glDeleteFramebuffers(1, &rtFBO);
+        sceneFBO = sceneColor = sceneDepth = sceneNormal = rtFBO = 0;
         for (int i = 0; i < 2; ++i) {
             if (aoFBO[i]) glDeleteFramebuffers(1, &aoFBO[i]);
             if (aoTex[i]) glDeleteTextures(1, &aoTex[i]);
@@ -159,9 +199,27 @@ struct PostProcess {
         // second colour target: view-space normals, written by the scene shaders (location = 1)
         sceneNormal = makeTexture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, sceneNormal, 0);
-        const GLenum sceneBuffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-        glDrawBuffers(2, sceneBuffers);
+        // third colour target: the moon's light, kept apart so shadows can be applied after the fact
+        sceneMoon = makeTexture(w, h, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, sceneMoon, 0);
+        const GLenum sceneBuffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+        glDrawBuffers(3, sceneBuffers);
         complete("scene");
+
+        // soft-shadow visibility targets
+        for (int i = 0; i < 2; ++i) {
+            shTex[i] = makeTexture(w, h, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR);
+            glGenFramebuffers(1, &shFBO[i]);
+            glBindFramebuffer(GL_FRAMEBUFFER, shFBO[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, shTex[i], 0);
+            complete("shadow visibility");
+        }
+
+        // ray tracing target: the same colour texture, nothing else attached
+        glGenFramebuffers(1, &rtFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, rtFBO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColor, 0);
+        complete("raytrace");
 
         // SSAO targets: one channel is enough
         for (int i = 0; i < 2; ++i) {
@@ -187,6 +245,18 @@ struct PostProcess {
         glBindTexture(GL_TEXTURE_2D, 0);
     }
 
+    // Clears the three scene targets. glClear would paint the fog colour into the normal and moonlight buffers too.
+    void clearScene(const glm::vec3& background) const {
+        const float bg[4]   = { background.r, background.g, background.b, 1.0f };
+        const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        const float one     = 1.0f;
+        glDepthMask(GL_TRUE);
+        glClearBufferfv(GL_COLOR, 0, bg);
+        glClearBufferfv(GL_COLOR, 1, zero);
+        glClearBufferfv(GL_COLOR, 2, zero);
+        glClearBufferfv(GL_DEPTH, 0, &one);
+    }
+
     // Everything drawn after this call goes into the HDR scene texture
     void bindScene() const {
         glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
@@ -200,6 +270,102 @@ struct PostProcess {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glBindVertexArray(vao);
+
+        // GPU timing of everything the ray tracer does (reflections + shadows + resolve). The result of the previous
+        // frame is read now so the CPU never waits for the GPU.
+        const int prevIdx = 1 - timerIdx;
+        if (timerValid[prevIdx]) {
+            GLuint64 ns = 0;
+            glGetQueryObjectui64v(timerQuery[prevIdx], GL_QUERY_RESULT, &ns);
+            rtGpuMs = 0.9f * rtGpuMs + 0.1f * float(double(ns) * 1e-6);          // smoothed
+        }
+        glBeginQuery(GL_TIME_ELAPSED, timerQuery[timerIdx]);
+
+        // ---- ray-traced reflections, added onto the HDR scene ----
+        if (rtEnabled) {
+            glBindFramebuffer(GL_FRAMEBUFFER, rtFBO);
+            glViewport(0, 0, width, height);
+            glUseProgram(progRT);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, sceneDepth);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, sceneNormal);
+            glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D_ARRAY, rt.facadeArray);
+            glUniform1i(glGetUniformLocation(progRT, "uDepth"), 0);
+            glUniform1i(glGetUniformLocation(progRT, "uNormal"), 1);
+            glUniform1i(glGetUniformLocation(progRT, "facadeArray"), 2);
+            glUniform1i(glGetUniformLocation(progRT, "facadeStyle"), rt.facadeStyle);
+            glUniformMatrix4fv(glGetUniformLocation(progRT, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
+            glm::mat4 invView = glm::inverse(rt.view);
+            glUniformMatrix4fv(glGetUniformLocation(progRT, "uInvView"), 1, GL_FALSE, glm::value_ptr(invView));
+            glUniform3fv(glGetUniformLocation(progRT, "uCamPos"), 1, glm::value_ptr(rt.camPos));
+            glUniform3fv(glGetUniformLocation(progRT, "lightDir"), 1, glm::value_ptr(rt.lightDir));
+            glUniform3fv(glGetUniformLocation(progRT, "lightColor"), 1, glm::value_ptr(rt.lightColor));
+            glUniform3fv(glGetUniformLocation(progRT, "fogColor"), 1, glm::value_ptr(rt.fogColor));
+            glUniform1f(glGetUniformLocation(progRT, "fogDensity"), rt.fogDensity);
+            const int nCaps = (int)std::min<size_t>(16, std::min(rt.capA.size(), rt.capB.size()));
+            glUniform1i(glGetUniformLocation(progRT, "uCapCount"), nCaps);
+            if (nCaps > 0) {
+                glUniform4fv(glGetUniformLocation(progRT, "uCapA"), nCaps, glm::value_ptr(rt.capA[0]));
+                glUniform4fv(glGetUniformLocation(progRT, "uCapB"), nCaps, glm::value_ptr(rt.capB[0]));
+            }
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE);          // reflection light is simply added to what the rasteriser drew
+            drawFullscreen();
+            glDisable(GL_BLEND);
+        }
+
+        // ---- moonlight: ray-traced soft shadow visibility (optional) ... ----
+        if (rtShadowsEnabled) {
+            glBindFramebuffer(GL_FRAMEBUFFER, shFBO[0]);
+            glViewport(0, 0, width, height);
+            glUseProgram(progRTShadow);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, sceneDepth);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, sceneNormal);
+            glUniform1i(glGetUniformLocation(progRTShadow, "uDepth"), 0);
+            glUniform1i(glGetUniformLocation(progRTShadow, "uNormal"), 1);
+            glUniformMatrix4fv(glGetUniformLocation(progRTShadow, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
+            glm::mat4 invView2 = glm::inverse(rt.view);
+            glUniformMatrix4fv(glGetUniformLocation(progRTShadow, "uInvView"), 1, GL_FALSE, glm::value_ptr(invView2));
+            glUniform3fv(glGetUniformLocation(progRTShadow, "lightDir"), 1, glm::value_ptr(rt.lightDir));
+            glUniform1f(glGetUniformLocation(progRTShadow, "uLightTan"), lightTan);
+            const int nCaps2 = (int)std::min<size_t>(16, std::min(rt.capA.size(), rt.capB.size()));
+            glUniform1i(glGetUniformLocation(progRTShadow, "uCapCount"), nCaps2);
+            glUniform4fv(glGetUniformLocation(progRTShadow, "uBotBound"), 1, glm::value_ptr(rt.botBound));
+            if (nCaps2 > 0) {
+                glUniform4fv(glGetUniformLocation(progRTShadow, "uCapA"), nCaps2, glm::value_ptr(rt.capA[0]));
+                glUniform4fv(glGetUniformLocation(progRTShadow, "uCapB"), nCaps2, glm::value_ptr(rt.capB[0]));
+            }
+            drawFullscreen();
+
+            // 16 rays per pixel are noisy: depth-aware 4x4 blur (the same shader SSAO uses)
+            glBindFramebuffer(GL_FRAMEBUFFER, shFBO[1]);
+            glUseProgram(progBlur);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shTex[0]);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, sceneDepth);
+            glUniform1i(glGetUniformLocation(progBlur, "uAO"), 0);
+            glUniform1i(glGetUniformLocation(progBlur, "uDepth"), 1);
+            glUniform2f(glGetUniformLocation(progBlur, "uTexel"), 1.0f / width, 1.0f / height);
+            glUniformMatrix4fv(glGetUniformLocation(progBlur, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
+            drawFullscreen();
+        }
+
+        // ... then moonlight * visibility is added onto the scene (always: the scene buffer has no moonlight in it yet)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, rtFBO);
+            glViewport(0, 0, width, height);
+            glUseProgram(progMoon);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, sceneMoon);
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, rtShadowsEnabled ? shTex[1] : sceneMoon);
+            glUniform1i(glGetUniformLocation(progMoon, "uMoon"), 0);
+            glUniform1i(glGetUniformLocation(progMoon, "uVis"), 1);
+            glUniform1i(glGetUniformLocation(progMoon, "uUseRT"), rtShadowsEnabled ? 1 : 0);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE);
+            drawFullscreen();
+            glDisable(GL_BLEND);
+        }
+        glEndQuery(GL_TIME_ELAPSED);
+        timerValid[timerIdx] = true;
+        timerIdx = 1 - timerIdx;
 
         // ---- SSAO: raw occlusion -> depth-aware blur ----
         const bool doAO = ssaoEnabled;
@@ -278,6 +444,10 @@ struct PostProcess {
         glBindTexture(GL_TEXTURE_2D, sceneColor);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, doBloom ? bloomTex[0] : sceneColor);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, rtShadowsEnabled ? shTex[1] : sceneColor);
+        glUniform1i(glGetUniformLocation(progComposite, "uShadowVis"), 3);
+        glUniform1i(glGetUniformLocation(progComposite, "uShadowDebug"), (rtShadowsEnabled && shadowDebug) ? 1 : 0);
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, doAO ? aoTex[1] : sceneColor);
         glUniform1i(glGetUniformLocation(progComposite, "uAO"), 2);
@@ -304,6 +474,10 @@ struct PostProcess {
         glDeleteProgram(progComposite);
         glDeleteProgram(progSSAO);
         glDeleteProgram(progBlur);
+        glDeleteProgram(progRT);
+        glDeleteProgram(progRTShadow);
+        glDeleteProgram(progMoon);
+        glDeleteQueries(2, timerQuery);
         if (noiseTex) glDeleteTextures(1, &noiseTex);
     }
 };

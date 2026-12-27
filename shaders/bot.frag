@@ -2,6 +2,7 @@
 
 in vec3 vWorld;
 in vec3 vNormal;
+in vec3 vViewNormal;
 in vec4 vLightPos;
 
 uniform sampler2D shadowMap;     // unit 1, same shadow map as the buildings
@@ -13,7 +14,9 @@ uniform vec3  lightColor;
 uniform vec3  fogColor;          // LINEAR colour (same as the clear colour of the HDR scene buffer)
 uniform float fogDensity;
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 fragNormal;    // view-space normal (for SSAO)
+layout(location = 2) out vec4 fragMoon;      // unshadowed moonlight (rgb) + shadow-map visibility (a), see building.frag
 
 float shadowFactor(vec3 N, vec3 L) {
     vec3 p = vLightPos.xyz / vLightPos.w * 0.5 + 0.5;
@@ -33,7 +36,8 @@ void main() {
     vec3 N = normalize(vNormal);
     vec3 L = normalize(lightDir);
     vec3 V = normalize(cameraPos - vWorld);
-    if (dot(N, V) < 0.0) N = -N;                 // the glTF materials are double sided
+    vec3 Nv = normalize(vViewNormal);
+    if (dot(N, V) < 0.0) { N = -N; Nv = -Nv; }   // the glTF materials are double sided
 
     float sh  = shadowFactor(N, L);
     float ndl = max(dot(N, L), 0.0);
@@ -45,17 +49,20 @@ void main() {
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.5 * step(0.0, ndl);
 
-    vec3 col = baseColor * (amb + moon * ndl * sh) + moon * spec * sh;
-
+    // everything except the moon ...
+    vec3 col = baseColor * amb;
     // Cool rim light so the silhouette separates from the background
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
     col += vec3(0.10, 0.40, 0.60) * rim * 0.6;
-
-    // Glowing joints (these will bloom once the post-processing pass is in)
+    // Glowing joints (these bloom in the post-processing pass)
     col += vec3(0.10, 0.85, 1.00) * glow * 2.5;
+    // ... and the moon's share, unshadowed (added back later with a visibility term)
+    vec3 moonT = baseColor * moon * ndl + moon * spec;
 
     // output stays linear HDR: tone mapping + gamma happen in post_composite.frag
     float d   = distance(cameraPos, vWorld);
-    float fog = 1.0 - exp(-pow(d * fogDensity, 2.0));
-    fragColor = vec4(mix(col, fogColor, clamp(fog, 0.0, 1.0)), 1.0);
+    float fog = clamp(1.0 - exp(-pow(d * fogDensity, 2.0)), 0.0, 1.0);
+    fragColor  = vec4(mix(col, fogColor, fog), 1.0);
+    fragMoon   = vec4(moonT * (1.0 - fog), sh);
+    fragNormal = vec4(Nv, 0.0);    // alpha = mirror weight: the bot is not a mirror
 }

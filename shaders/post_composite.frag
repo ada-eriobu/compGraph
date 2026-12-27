@@ -9,6 +9,8 @@ uniform sampler2D uBloom;
 uniform sampler2D uAO;
 uniform int   uAOOn;
 uniform int   uAODebug;
+uniform sampler2D uShadowVis;
+uniform int   uShadowDebug;     // show the ray-traced shadow visibility buffer instead of the image
 uniform int   uBloomOn;
 uniform float uBloomIntensity;
 uniform float uExposure;
@@ -33,6 +35,7 @@ void main() {
     // a lit window must not get "dirty" corners just because it sits next to an edge.
     float ao = (uAOOn == 1) ? texture(uAO, vUV).r : 1.0;
     if (uAODebug == 1) { fragColor = vec4(vec3(ao), 1.0); return; }
+    if (uShadowDebug == 1) { fragColor = vec4(vec3(texture(uShadowVis, vUV).r), 1.0); return; }
     float emissiveProtect = smoothstep(0.8, 2.0, max(c.r, max(c.g, c.b)));
     c *= mix(ao, 1.0, emissiveProtect);
     if (uBloomOn == 1) c += texture(uBloom, vUV).rgb * uBloomIntensity;

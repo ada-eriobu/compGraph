@@ -87,3 +87,63 @@ and Chapman. The code is my implementation, but you need to be able to explain e
 
 Performance: SSAO runs at full resolution with 16 samples. If your GPU struggles to stay above 15 FPS,
 tell me and I'll add a half-resolution mode.
+
+New keys:
+
+4: ray-traced reflections on/off (off falls back to the fake sky).
+5: ray-traced soft shadows on/off (off falls back to the shadow map).
+6: show the shadow-visibility buffer on its own.
+
+The window title now shows the real GPU cost of all ray-tracing passes. That's the number to quote in
+your report, because my headless timings aren't representative of your GPU.
+
+What it does
+Design. Ray tracing runs on the GPU in a fullscreen shader pass, not on the CPU. The brief's tips mention
+threads, which suggests CPU, but it says "ray tracing", not CPU. Tell your demonstrators this is a GPU
+tracer if you want to be safe. It's about 100× faster, and it handles the infinite city.
+
+The scene is a formula. Each building is a pure hash of its grid cell, so the shader rebuilds buildings on
+demand with the same hash as CityChunk.h. A ray walks cell by cell through the grid, which acts as the
+acceleration structure, and it can hit buildings far outside the loaded chunks.
+
+Reflections. Pixels the rasterizer marks as mirror-like (glass towers, windows, wet street patches) get one
+ray. It hits buildings, the street, the sky with the moon, or the bot. The bot is approximated by 15 capsules
+fitted to its mesh.
+
+Soft shadows. The moon is an area light. 5 rays decide whether a pixel is clearly lit or shadowed, and only
+penumbra pixels get 16, then a depth-aware blur removes noise.
+
+Shared shading. Reflected walls use the same window and wall code as the rasterizer, via building_common.glsl,
+so reflections match what you see directly.
+
+Testing
+Traversal test (tests/). The GPU grid traversal agrees with the C++ city on all 441 cells and on 30,000 random
+rays checked against brute force. It caught a real bug first: GLSL's % is undefined for negative numbers, which
+broke every building west or north of the origin.
+
+Regression check. Splitting the moon light into its own buffer changed nothing visible (mean difference 0.005/255).
+
+Robustness. I ran all four combinations of the reflection and shadow toggles, a resize stress test down to 33×17,
+and a strict GLSL compile of every shader. No GL errors anywhere.
+
+Limitations (say these in the report)
+Reflected surfaces don't get shadows. One ray per pixel only, so a reflected wall is lit as if unshadowed.
+The bot in reflections is a capsule approximation, not the real mesh.
+Soft shadows use a 2.2° moon disc for visible softness. The real moon is about 0.5°, so this is an artistic choice.
+Cost on weak GPUs. On an integrated GPU, full resolution with a long street view could drop well below 60 FPS.
+The brief only requires 1 FPS with ray tracing, but tell me your numbers and I'll add a half-resolution option if needed.
+
+Your measurements
+View	FPS	Ray tracing	Share of frame
+Follow camera, street (earlier shot)	120	4.46 ms	~54%
+Free-fly, inside a street canyon	114	4.64 ms	~53%
+Free-fly, aerial	140	4.15 ms	~58%
+Follow camera, SSAO off	118	5.82 ms	~69%
+
+The ray tracer is the biggest single cost, but it's small. It takes about 4–6 ms of a 7–9 ms frame, with all effects on
+at your window size. The worst case is the wet street at a grazing angle, because most pixels are reflective and the rays
+are long.
+
+The brief's thresholds are met with a large margin. It asks for at least 15 FPS for OpenGL rendering and at least 1 FPS
+with ray tracing. I can't prove an entry-level GPU reaches 15 FPS, since I haven't seen one run. If you can borrow a laptop
+with integrated graphics, test there. Otherwise say plainly in the report that you tested on your own GPU and name it.

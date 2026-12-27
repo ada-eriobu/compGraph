@@ -7,6 +7,7 @@
 #include <stb/stb_image.h>
 
 #include <render/shader.h>
+#include "ShaderUtil.h"
 #include "Camera.h"
 #include "CityChunk.h"
 
@@ -37,22 +38,11 @@ int  gFacadeStyle = 0;   // see keyCallback (key B)
 bool gFollowCam = true;  // F: third-person follow camera <-> free-fly camera
 bool gBloomOn = true;            // key 1
 bool gSSAOOn  = true;            // key 2
+bool gRTOn    = true;            // key 4: ray-traced reflections (off = cheap fake sky)
+bool gRTShadowOn = true;         // key 5: ray-traced soft shadows (off = shadow map)
+bool gShadowDebug = false;       // key 6: show only the ray-traced shadow visibility
 bool gAODebug = false;           // key 3: show only the occlusion buffer
 bool gTeleportRequest = false;   // G (free-fly only): bring the bot to the camera
-
-// Looks for a file relative to the working directory and a few parent folders.
-// CLion runs the exe from cmake-build-*/, where CMake copies "assets/" and "shaders/" next to the exe,
-// so "assets/textures/facade0.jpg" is found directly. The "../" entries cover running from the source tree.
-std::string findFile(const std::string& relPath) {
-    const char* prefixes[] = { "", "./", "../", "../../", "../../../" };
-    for (const char* p : prefixes) {
-        std::string candidate = std::string(p) + relPath;
-        std::ifstream f(candidate, std::ios::binary);
-        if (f.good()) return candidate;
-    }
-    std::cerr << "Warning: could not find '" << relPath << "' (working dir has no such file)\n";
-    return relPath;
-}
 
 void framebufferSizeCallback(GLFWwindow*, int w, int h) {
     gWinW = std::max(1, w);
@@ -83,6 +73,9 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
     if (key == GLFW_KEY_1 && action == GLFW_PRESS) gBloomOn = !gBloomOn;
     if (key == GLFW_KEY_2 && action == GLFW_PRESS) gSSAOOn = !gSSAOOn;
     if (key == GLFW_KEY_3 && action == GLFW_PRESS) gAODebug = !gAODebug;
+    if (key == GLFW_KEY_4 && action == GLFW_PRESS) gRTOn = !gRTOn;
+    if (key == GLFW_KEY_5 && action == GLFW_PRESS) gRTShadowOn = !gRTShadowOn;
+    if (key == GLFW_KEY_6 && action == GLFW_PRESS) gShadowDebug = !gShadowDebug;
     if (key == GLFW_KEY_B && action == GLFW_PRESS) {
         gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
     }
@@ -231,10 +224,8 @@ int main() {
     gCam.updateVectors();
 
     // Shaders
-    GLuint buildingProg = LoadShadersFromFile(
-        findFile("shaders/building.vert").c_str(),
-        findFile("shaders/building.frag").c_str()
-    );
+    // building.frag #includes building_common.glsl (shared with the ray tracer), so it goes through the include loader
+    GLuint buildingProg = loadProgramWithIncludes(findFile("shaders/building.vert"), findFile("shaders/building.frag"));
     GLuint depthProg = LoadShadersFromFile(
         findFile("shaders/depth.vert").c_str(),
         findFile("shaders/depth.frag").c_str()
@@ -287,7 +278,9 @@ int main() {
     PostProcess post;
     if (!post.initialize(findFile("shaders/fullscreen.vert"), findFile("shaders/bloom_down.frag"),
                          findFile("shaders/bloom_up.frag"), findFile("shaders/post_composite.frag"),
-                         findFile("shaders/ssao.frag"), findFile("shaders/ssao_blur.frag"))) return -1;
+                         findFile("shaders/ssao.frag"), findFile("shaders/ssao_blur.frag"),
+                         findFile("shaders/rt_reflect.frag"),
+                         findFile("shaders/rt_shadow.frag"), findFile("shaders/moon_resolve.frag"))) return -1;
 
     // Uniform locations
     GLint bModelLoc      = glGetUniformLocation(buildingProg, "model");
@@ -300,6 +293,7 @@ int main() {
     GLint bIsGlassLoc    = glGetUniformLocation(buildingProg, "isGlass");
     GLint bIsGroundLoc   = glGetUniformLocation(buildingProg, "isGround");
     GLint bStyleLoc      = glGetUniformLocation(buildingProg, "facadeStyle");
+    GLint bRTLoc         = glGetUniformLocation(buildingProg, "rtReflections");
     GLint bCamPosLoc     = glGetUniformLocation(buildingProg, "cameraPos");
     GLint bLightDirLoc   = glGetUniformLocation(buildingProg, "lightDir");
     GLint bLightColLoc   = glGetUniformLocation(buildingProg, "lightColor");
@@ -356,9 +350,11 @@ int main() {
         post.bloomEnabled = gBloomOn;
         post.ssaoEnabled  = gSSAOOn;
         post.aoDebug      = gAODebug;
+        post.rtEnabled    = gRTOn;
+        post.rtShadowsEnabled = gRTShadowOn;
+        post.shadowDebug  = gShadowDebug;
         post.bindScene();                             // from here on we draw into the HDR texture, not the window
-        glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        post.clearScene(fogColor);                    // colour = fog, normals/moonlight = 0, depth = 1
 
         glm::mat4 view = gCam.viewMatrix();
         glm::mat4 proj = glm::perspective(glm::radians(55.0f),
@@ -374,6 +370,7 @@ int main() {
         glUniform3fv(bFogColLoc, 1, &fogColor[0]);
         glUniform1f(bFogDensLoc, fogDensity);
         glUniform1i(bStyleLoc, gFacadeStyle);
+        glUniform1i(bRTLoc, gRTOn ? 1 : 0);
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D_ARRAY, facadeArray);
@@ -411,6 +408,13 @@ int main() {
         sl.fogColor = fogColor; sl.fogDensity = fogDensity; sl.shadowMap = depthTex;
         bot.render(botModel, sl);
 
+        // everything the ray tracer needs to know about the frame
+        post.rt.view = view; post.rt.camPos = gCam.pos;
+        post.rt.lightDir = lightDir; post.rt.lightColor = lightColor;
+        post.rt.fogColor = fogColor; post.rt.fogDensity = fogDensity;
+        post.rt.facadeStyle = gFacadeStyle; post.rt.facadeArray = facadeArray;
+        bot.getCapsules(botModel, post.rt.capA, post.rt.capB);
+        post.rt.botBound = glm::vec4(player.pos + glm::vec3(0.0f, 0.5f * Bot::kWorldHeight, 0.0f), 0.75f * Bot::kWorldHeight);
         post.present(gWinW, gWinH, proj);                  // bloom + tone mapping -> window
 
         // FPS in window title
@@ -419,7 +423,8 @@ int main() {
         if (fpsAccumTime >= 1.0) {
             double fps = fpsFrames / fpsAccumTime;
             std::ostringstream title;
-            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off") << " | ssao " << (gSSAOOn ? "on" : "off");
+            title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off") << " | ssao " << (gSSAOOn ? "on" : "off") << " | rt refl " << (gRTOn ? "on" : "off") << " | rt shadow " << (gRTShadowOn ? "on" : "off")
+                  << " | ray tracing " << std::setprecision(2) << post.rtGpuMs << " ms";
             glfwSetWindowTitle(window, title.str().c_str());
             fpsFrames = 0;
             fpsAccumTime = 0.0;

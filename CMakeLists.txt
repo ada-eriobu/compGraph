@@ -50,6 +50,7 @@ add_executable(final_project
         src/bot.h
         src/Player.h
         src/PostProcess.h
+        src/ShaderUtil.h
 )
 
 target_include_directories(final_project PRIVATE
