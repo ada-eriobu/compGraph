@@ -18,6 +18,7 @@
 #include "Bot.h"
 #include "Player.h"
 #include "PostProcess.h"
+#include "Traffic.h"
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,7 @@ bool gSSAOOn  = true;            // key 2
 bool gRTOn    = true;            // key 4: ray-traced reflections (off = cheap fake sky)
 bool gRTShadowOn = true;         // key 5: ray-traced soft shadows (off = shadow map)
 bool gShadowDebug = false;       // key 6: show only the ray-traced shadow visibility
+bool gTrafficOn = true;          // key 7: cars
 bool gAODebug = false;           // key 3: show only the occlusion buffer
 bool gTeleportRequest = false;   // G (free-fly only): bring the bot to the camera
 
@@ -76,6 +78,7 @@ void keyCallback(GLFWwindow* win, int key, int, int action, int) {
     if (key == GLFW_KEY_4 && action == GLFW_PRESS) gRTOn = !gRTOn;
     if (key == GLFW_KEY_5 && action == GLFW_PRESS) gRTShadowOn = !gRTShadowOn;
     if (key == GLFW_KEY_6 && action == GLFW_PRESS) gShadowDebug = !gShadowDebug;
+    if (key == GLFW_KEY_7 && action == GLFW_PRESS) gTrafficOn = !gTrafficOn;
     if (key == GLFW_KEY_B && action == GLFW_PRESS) {
         gFacadeStyle = (gFacadeStyle + 1) % 3;   // 0 night windows + detail, 1 raw facades, 2 windows only
     }
@@ -274,6 +277,11 @@ int main() {
     }
     Player player;
 
+    // cars on the streets (deterministic, infinite: see Traffic.h)
+    Traffic traffic;
+    traffic.initialize();
+    float simTime = 0.0f;
+
     // HDR scene buffer + bloom + tone mapping
     PostProcess post;
     if (!post.initialize(findFile("shaders/fullscreen.vert"), findFile("shaders/bloom_down.frag"),
@@ -294,6 +302,7 @@ int main() {
     GLint bIsGroundLoc   = glGetUniformLocation(buildingProg, "isGround");
     GLint bStyleLoc      = glGetUniformLocation(buildingProg, "facadeStyle");
     GLint bRTLoc         = glGetUniformLocation(buildingProg, "rtReflections");
+    GLint bIsCarLoc      = glGetUniformLocation(buildingProg, "isCar");
     GLint bCamPosLoc     = glGetUniformLocation(buildingProg, "cameraPos");
     GLint bLightDirLoc   = glGetUniformLocation(buildingProg, "lightDir");
     GLint bLightColLoc   = glGetUniformLocation(buildingProg, "lightColor");
@@ -333,6 +342,16 @@ int main() {
         glm::mat4 botModel = bot.modelMatrix(player.pos, player.heading);
         city.updateChunks(gCam.pos);
 
+        // traffic: regenerate the cars around the camera for this instant and hand the nearest ones to the ray tracer
+        simTime += dt;
+        if (gTrafficOn) {
+            traffic.update(simTime, gCam.pos);
+            traffic.rtBoxes(gCam.pos, post.rt.boxC, post.rt.boxH, post.rt.boxCol);
+        } else {
+            traffic.cars.clear(); traffic.indexCount = 0;
+            post.rt.boxC.clear(); post.rt.boxH.clear(); post.rt.boxCol.clear();
+        }
+
         glm::mat4 lightSpace = computeSnappedLightSpaceMatrix(gCam.pos, lightDir, 240.0f, shadowRes);
 
         // Pass 1: directional shadow map
@@ -342,6 +361,12 @@ int main() {
         glUseProgram(depthProg);
         glUniformMatrix4fv(dLightSpaceLoc, 1, GL_FALSE, &lightSpace[0][0]);
         city.render(depthProg, dModelLoc, -1, -1);
+        {   // cars cast shadows into the shadow map too (used when ray-traced shadows are off)
+            glUseProgram(depthProg);
+            const glm::mat4 identity(1.0f);
+            glUniformMatrix4fv(dModelLoc, 1, GL_FALSE, &identity[0][0]);
+            traffic.draw();
+        }
         bot.renderDepth(botModel, lightSpace);
 
 
@@ -371,6 +396,7 @@ int main() {
         glUniform1f(bFogDensLoc, fogDensity);
         glUniform1i(bStyleLoc, gFacadeStyle);
         glUniform1i(bRTLoc, gRTOn ? 1 : 0);
+        glUniform1i(bIsCarLoc, 0);
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D_ARRAY, facadeArray);
@@ -401,6 +427,16 @@ int main() {
         // Buildings
         city.render(buildingProg, bModelLoc, bTexLayerLoc, bIsGlassLoc);
 
+        // Cars: one mesh, already in world space. building.frag shades them from the uv material code.
+        {
+            glUseProgram(buildingProg);
+            const glm::mat4 identity(1.0f);
+            glUniformMatrix4fv(bModelLoc, 1, GL_FALSE, &identity[0][0]);
+            glUniform1i(bIsCarLoc, 1);
+            traffic.draw();
+            glUniform1i(bIsCarLoc, 0);
+        }
+
         // The bot, lit/shadowed/fogged like the buildings
         SceneLighting sl;
         sl.view = view; sl.projection = proj; sl.lightSpace = lightSpace;
@@ -424,7 +460,7 @@ int main() {
             double fps = fpsFrames / fpsAccumTime;
             std::ostringstream title;
             title << "Tracing the Unbounded World | " << std::fixed << std::setprecision(1) << fps << " FPS | " << (gFollowCam ? "follow camera" : "free-fly camera") << " | bloom " << (gBloomOn ? "on" : "off") << " | ssao " << (gSSAOOn ? "on" : "off") << " | rt refl " << (gRTOn ? "on" : "off") << " | rt shadow " << (gRTShadowOn ? "on" : "off")
-                  << " | ray tracing " << std::setprecision(2) << post.rtGpuMs << " ms";
+                  << " | cars " << traffic.cars.size() << " | ray tracing " << std::setprecision(2) << post.rtGpuMs << " ms";
             glfwSetWindowTitle(window, title.str().c_str());
             fpsFrames = 0;
             fpsAccumTime = 0.0;
@@ -434,6 +470,7 @@ int main() {
         glfwPollEvents();
     }
 
+    traffic.cleanup();
     post.cleanup();
     bot.cleanup();
     city.cleanup();

@@ -147,3 +147,26 @@ are long.
 The brief's thresholds are met with a large margin. It asks for at least 15 FPS for OpenGL rendering and at least 1 FPS
 with ray tracing. I can't prove an entry-level GPU reaches 15 FPS, since I haven't seen one run. If you can borrow a laptop
 with integrated graphics, test there. Otherwise say plainly in the report that you tested on your own GPU and name it.
+
+Cars are a good last feature, and they make the ray tracer's wet street worth looking at. I'll keep the design small and deterministic so it stays infinite:
+
+Traffic as a formula. Every street line has two lanes. Cars in a lane sit at n·spacing + jitter + direction·speed·time, with spacing, jitter, speed and colour all hashed from the street and lane. So traffic exists on every street of the infinite city, with no stored state. Only cars near you are generated each frame.
+One mesh. All cars are rebuilt into one dynamic mesh and drawn with a single call, using your existing shaders, so they get lighting, bloom, SSAO, shadows and reflections for free.
+Ray tracer. The 12 nearest cars are also given to the ray tracer as boxes, so they appear in the wet street and the glass, and cast soft shadows.
+
+First the traffic itself, plus a test that it's deterministic and infinite:
+
+What it does
+Traffic on every street, with no stored state. Each street has two lanes. A car's position is a formula of street, lane, car number and time, so cars exist around you anywhere in the infinite city.
+Cars are regenerated each frame around the camera and drawn as one mesh. Each has a body, glass cabin, four tyres, glowing headlights and red taillights, and one of 8 paint colours. The lights are HDR, so they bloom. Cars cast shadows into the shadow map and get SSAO and bloom like everything else.
+Ray tracing sees the 12 nearest cars as boxes, so they show up in the wet street and glass towers and cast the soft shadows.
+Key 7 toggles traffic, for before/after comparisons.
+Testing
+Traffic unit test (tests/test_traffic.cpp): the traffic is deterministic and exists around 40 far-away centres. A car keeps its position and colour when seen from slightly different places, and cars in one lane never come closer than 43 units.
+Rendering checks: the cars visibly drive on (the ones beside the bot have left the frame 3 seconds later). No GL errors in any toggle combination, and the resize test passes.
+CPU cost: rebuilding the mesh took 5 ms per frame in a Debug build, so I made it leaner. It's now 1.4 ms in Debug and 0.06 ms in Release, with identical output. Your title bar shows a Debug build, so the final measurements and the video should come from Release.
+Limitations (say these in the report)
+Cars ignore the bot and each other across streets. They drive through the bot if it stands in their lane, and cars on crossing streets pass through each other at intersections. There are no traffic lights.
+Cars beyond the 12 nearest are only rasterized, so they have no ray-traced reflection or shadow.
+Cars only exist within about 105 units of the camera. Far streets are empty, and the fog hides the edge.
+Cars are made of boxes, and their shapes are simple.

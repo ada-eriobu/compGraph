@@ -52,6 +52,7 @@ struct PostProcess {
         GLuint    facadeArray = 0;
         std::vector<glm::vec4> capA, capB;      // the bot as capsules (world space)
         glm::vec4 botBound = glm::vec4(0.0f);   // sphere (xyz, radius) around the whole bot, for cheap rejection
+        std::vector<glm::vec4> boxC, boxH, boxCol;   // the nearest cars as boxes (see Traffic::rtBoxes)
     } rt;
 
     // ---- ray-traced soft shadows ----
@@ -265,6 +266,17 @@ struct PostProcess {
 
     void drawFullscreen() const { glDrawArrays(GL_TRIANGLES, 0, 3); }
 
+    // hands the cars (boxes) to a ray tracing shader that declares uBoxCount / uBoxC / uBoxH / uBoxCol
+    void uploadCarBoxes(GLuint prog) const {
+        const int n = (int)std::min<size_t>(24, std::min(rt.boxC.size(), std::min(rt.boxH.size(), rt.boxCol.size())));
+        glUniform1i(glGetUniformLocation(prog, "uBoxCount"), n);
+        if (n > 0) {
+            glUniform4fv(glGetUniformLocation(prog, "uBoxC"), n, glm::value_ptr(rt.boxC[0]));
+            glUniform4fv(glGetUniformLocation(prog, "uBoxH"), n, glm::value_ptr(rt.boxH[0]));
+            glUniform4fv(glGetUniformLocation(prog, "uBoxCol"), n, glm::value_ptr(rt.boxCol[0]));
+        }
+    }
+
     // Bloom + tone mapping, written to the default framebuffer (the window)
     void present(int outW, int outH, const glm::mat4& proj) {
         glDisable(GL_DEPTH_TEST);
@@ -307,6 +319,7 @@ struct PostProcess {
                 glUniform4fv(glGetUniformLocation(progRT, "uCapA"), nCaps, glm::value_ptr(rt.capA[0]));
                 glUniform4fv(glGetUniformLocation(progRT, "uCapB"), nCaps, glm::value_ptr(rt.capB[0]));
             }
+            uploadCarBoxes(progRT);
             glEnable(GL_BLEND);
             glBlendFunc(GL_ONE, GL_ONE);          // reflection light is simply added to what the rasteriser drew
             drawFullscreen();
@@ -334,6 +347,7 @@ struct PostProcess {
                 glUniform4fv(glGetUniformLocation(progRTShadow, "uCapA"), nCaps2, glm::value_ptr(rt.capA[0]));
                 glUniform4fv(glGetUniformLocation(progRTShadow, "uCapB"), nCaps2, glm::value_ptr(rt.capB[0]));
             }
+            uploadCarBoxes(progRTShadow);
             drawFullscreen();
 
             // 16 rays per pixel are noisy: depth-aware 4x4 blur (the same shader SSAO uses)

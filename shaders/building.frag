@@ -3,6 +3,7 @@
 in vec3 vWorld;
 in vec3 vNormal;
 in vec3 vViewNormal;
+in vec2 vUV;
 in vec4 vLightPos;
 flat in vec3 vCenter;
 flat in vec3 vHalf;
@@ -12,6 +13,7 @@ uniform sampler2D      shadowMap;     // unit 1: raw depth from the light, compa
 
 uniform int   texLayer;       // which facade image this building uses
 uniform int   isGlass;        // 1 = glass tower (dense curtain wall, mirror-like), 0 = stone building
+uniform int   isCar;          // 1 = the traffic mesh (materials come from the vertex uv)
 uniform int   isGround;       // 1 = the street slab
 uniform int   facadeStyle;    // 0 = night windows + facade detail, 1 = raw facade textures, 2 = windows only
 uniform int   rtReflections;  // 1 = reflections come from the ray tracer (rt_reflect.frag), 0 = cheap fake sky
@@ -27,6 +29,33 @@ layout(location = 1) out vec4 fragNormal;    // view-space normal (xyz, for SSAO
 layout(location = 2) out vec4 fragMoon;      // the moon's light as if nothing blocked it (rgb) + shadow-map visibility (a)
 
 #include "building_common.glsl"
+
+// ---------- cars ----------
+// Paint palette in linear colour. Must match Traffic::paintColor in Traffic.h.
+vec3 carPaint(int i) {
+    const vec3 p[8] = vec3[8](vec3(0.80, 0.02, 0.02), vec3(0.85, 0.30, 0.02), vec3(0.80, 0.65, 0.03), vec3(0.02, 0.45, 0.40),
+            vec3(0.03, 0.12, 0.70), vec3(0.70, 0.70, 0.72), vec3(0.35, 0.04, 0.55), vec3(0.02, 0.02, 0.03));
+    return p[i & 7];
+}
+
+// uv.x = (paint index + 0.5) / 8,  uv.y = part: 0 paint, 1 glass, 2 headlight, 3 taillight, 4 tyre
+Surface carSurface(vec2 uv) {
+    Surface s;
+    int part = int(uv.y + 0.5);
+    s.emissive = vec3(0.0); s.mirror = 0.0;
+    if (part == 0) {                                     // glossy paint
+        s.albedo = carPaint(int(uv.x * 8.0)); s.specAmt = 0.9; s.shininess = 110.0; s.mirror = 0.18;
+    } else if (part == 1) {                              // glass
+        s.albedo = vec3(0.010, 0.015, 0.030); s.specAmt = 1.0; s.shininess = 200.0; s.mirror = 0.55;
+    } else if (part == 2) {                              // headlights: HDR, so they bloom
+        s.albedo = vec3(0.8); s.emissive = vec3(1.0, 0.92, 0.75) * 6.0; s.specAmt = 0.0; s.shininess = 8.0;
+    } else if (part == 3) {                              // taillights
+        s.albedo = vec3(0.3, 0.02, 0.02); s.emissive = vec3(1.0, 0.04, 0.03) * 3.5; s.specAmt = 0.0; s.shininess = 8.0;
+    } else {                                             // tyres
+        s.albedo = vec3(0.012); s.specAmt = 0.05; s.shininess = 16.0;
+    }
+    return s;
+}
 
 // ---------- shadow map lookup with 3x3 PCF ----------
 float shadowFactor(vec3 N, vec3 L) {
@@ -60,7 +89,8 @@ void main() {
     float footprint = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
 
     Surface s;
-    if (isGround == 1)  s = groundSurface(vWorld.xz);
+    if (isCar == 1)     s = carSurface(vUV);
+    else if (isGround == 1) s = groundSurface(vWorld.xz);
     else if (N.y > 0.5) s = roofSurface(vWorld);
     else                s = wallSurface(N, vWorld, vCenter, vHalf, texLayer, isGlass == 1, footprint);
 

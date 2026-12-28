@@ -11,7 +11,8 @@ uniform mat4 lightSpaceMatrix;
 
 out vec3 vWorld;
 out vec3 vNormal;
-out vec3 vViewNormal;   // normal in view space, written to the G-buffer for SSAO
+out vec3 vViewNormal;
+out vec2 vUV;            // only used by cars: x = paint colour, y = part type   // normal in view space, written to the G-buffer for SSAO
 out vec4 vLightPos;
 flat out vec3 vCenter;   // building centre in world space
 flat out vec3 vHalf;     // building half extents (the model matrix is translate * scale)
@@ -22,6 +23,7 @@ void main() {
     // The mesh is axis aligned, so for a unit normal the non-uniform scale only changes its length
     vNormal   = normalize(mat3(model) * aNormal);
     vViewNormal = mat3(view) * vNormal;
+    vUV = aUV;
     vLightPos = lightSpaceMatrix * world;
     vCenter   = model[3].xyz;
     vHalf     = vec3(length(model[0].xyz), length(model[1].xyz), length(model[2].xyz));

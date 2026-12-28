@@ -29,16 +29,22 @@ uniform float fogDensity;
 uniform int   uCapCount;
 uniform vec4  uCapA[16];              // xyz = start, w = radius
 uniform vec4  uCapB[16];              // xyz = end
+uniform int   uBoxCount;              // cars as boxes
+uniform vec4  uBoxC[24];
+uniform vec4  uBoxH[24];
+uniform vec4  uBoxCol[24];
 
 #include "city_grid.glsl"
 #include "capsules.glsl"
+#include "boxes.glsl"
 #include "building_common.glsl"
 
 // ---------------------------------------------------------------------------------------------
 // Whole scene
 // ---------------------------------------------------------------------------------------------
 struct Hit {
-    int   kind;      // 0 sky, 1 building, 2 street, 3 bot
+    int   kind;      // 0 sky, 1 building, 2 street, 3 bot, 4 car
+    int   box;       // which car box (kind 4)
     float t;
     vec3  N;
     CityHit city;
@@ -46,7 +52,7 @@ struct Hit {
 
 Hit traceScene(vec3 ro, vec3 rd, float tmax) {
     Hit h;
-    h.kind = 0; h.t = tmax; h.N = vec3(0.0, 1.0, 0.0);
+    h.kind = 0; h.box = 0; h.t = tmax; h.N = vec3(0.0, 1.0, 0.0);
     h.city.t = tmax; h.city.N = vec3(0.0); h.city.center = vec3(0.0); h.city.halfExt = vec3(0.0); h.city.layer = 0; h.city.tower = false;
 
     float tGround = (rd.y < -1e-5) ? -ro.y / rd.y : 1e30;
@@ -64,6 +70,11 @@ Hit traceScene(vec3 ro, vec3 rd, float tmax) {
             h.N = normalize(p - (a + ab * clamp(dot(p - a, ab) / l2, 0.0, 1.0)));
         }
     }
+    for (int i = 0; i < uBoxCount; ++i) {
+        vec3 n;
+        float t = rayBox(ro, rd, uBoxC[i].xyz, uBoxH[i].xyz, n);
+        if (t > 0.0 && t < h.t) { h.kind = 4; h.t = t; h.N = n; h.box = i; }
+    }
     return h;
 }
 
@@ -72,7 +83,7 @@ vec3 skyRadiance(vec3 rd) {
     float m = dot(rd, L);
     vec3 sky = fogColor;                                                             // same as the background of the frame
     sky += vec3(1.0, 1.05, 1.2) * (smoothstep(0.9993, 0.99965, m) * 8.0             // the moon disc ...
-                                   + pow(max(m, 0.0), 160.0) * 0.35);               // ... and its halo
+    + pow(max(m, 0.0), 160.0) * 0.35);               // ... and its halo
     return sky;
 }
 
@@ -85,10 +96,28 @@ vec3 hitRadiance(Hit h, vec3 ro, vec3 rd, float distToCam) {
     if (h.kind == 1) {
         float footprint = max(0.05, 0.004 * (distToCam + h.t));     // reflections are small on screen: filter more
         Surface s = (h.N.y > 0.5) ? roofSurface(P)
-                                  : wallSurface(h.N, P, h.city.center, h.city.halfExt, h.city.layer, h.city.tower, footprint);
+        : wallSurface(h.N, P, h.city.center, h.city.halfExt, h.city.layer, h.city.tower, footprint);
         col = shadeSurface(s, h.N, V, L, lightColor, 1.0, false);
     } else if (h.kind == 2) {
         col = shadeSurface(groundSurface(P.xz), h.N, V, L, lightColor, 1.0, true);
+    } else if (h.kind == 4) {
+        // a car: glossy paint or glass, with its head/tail lights
+        vec4 cc = uBoxCol[h.box];
+        Surface s;
+        s.albedo = cc.rgb; s.emissive = vec3(0.0); s.specAmt = (cc.w > 0.5) ? 1.0 : 0.9; s.shininess = (cc.w > 0.5) ? 200.0 : 110.0; s.mirror = 0.0;
+        col = shadeSurface(s, h.N, V, L, lightColor, 1.0, false);
+        float dirTag = uBoxH[h.box].w;                                   // only the body box has lights
+        if (dirTag != 0.0) {
+            vec3 hh = uBoxH[h.box].xyz;
+            bool alongX = hh.x > hh.z;
+            float f = dot(h.N, alongX ? vec3(dirTag, 0.0, 0.0) : vec3(0.0, 0.0, dirTag));   // +1 front face, -1 rear face
+            if (abs(f) > 0.9) {
+                vec3 rel = P - uBoxC[h.box].xyz;
+                float lat = alongX ? rel.z : rel.x, lw = alongX ? hh.z : hh.x;
+                if (abs(lat) > 0.4 * lw && abs(lat) < 0.95 * lw && abs(rel.y - 0.08) < 0.14)
+                col += (f > 0.0) ? vec3(1.0, 0.92, 0.75) * 6.0 : vec3(1.0, 0.04, 0.03) * 3.5;
+            }
+        }
     } else {
         // the bot: teal body lit by the moon, plus its cyan glow and rim light
         Surface s;

@@ -22,9 +22,14 @@ uniform int   uCapCount;
 uniform vec4  uCapA[16];
 uniform vec4  uCapB[16];
 uniform vec4  uBotBound;              // xyz = centre, w = radius of a sphere that contains the whole bot
+uniform int   uBoxCount;              // cars as boxes
+uniform vec4  uBoxC[24];
+uniform vec4  uBoxH[24];
+uniform vec4  uBoxCol[24];
 
 #include "city_grid.glsl"
 #include "capsules.glsl"
+#include "boxes.glsl"
 
 const int kSamples = 16;
 
@@ -49,7 +54,15 @@ bool blockedByBot(vec3 ro, vec3 rd) {
     if (uCapCount == 0) return false;
     if (raySphere(ro, rd, uBotBound.xyz, uBotBound.w) < 0.0) return false;       // most rays never get near the bot
     for (int i = 0; i < uCapCount; ++i)
-        if (rayCapsule(ro, rd, uCapA[i].xyz, uCapB[i].xyz, uCapA[i].w) > 0.0) return true;
+    if (rayCapsule(ro, rd, uCapA[i].xyz, uCapB[i].xyz, uCapA[i].w) > 0.0) return true;
+    return false;
+}
+
+bool blockedByCars(vec3 ro, vec3 rd) {
+    for (int i = 0; i < uBoxCount; ++i) {
+        vec3 n;
+        if (rayBox(ro, rd, uBoxC[i].xyz, uBoxH[i].xyz, n) > 0.0) return true;
+    }
     return false;
 }
 
@@ -81,7 +94,7 @@ void main() {
         vec3 Ls = L;
         if (k > 0) { float ang = rot + float(k) * 1.5707963; Ls = normalize(L + (T * cos(ang) + B * sin(ang)) * uLightTan); }
         CityHit h;
-        bool blocked = traceCity(ro, Ls, 400.0, h) || (!selfBot && blockedByBot(ro, Ls));
+        bool blocked = traceCity(ro, Ls, 400.0, h) || (!selfBot && blockedByBot(ro, Ls)) || blockedByCars(ro, Ls);
         agree += blocked ? 0.0 : 1.0;
     }
     if (agree == 0.0 || agree == 5.0) { fragColor = vec4(agree / 5.0); return; }
@@ -93,7 +106,7 @@ void main() {
         float th = float(i) * 2.39996323 + rot;                                   // golden angle
         vec3 Ls  = normalize(L + (T * (r * cos(th)) + B * (r * sin(th))) * uLightTan);
         CityHit h;
-        bool blocked = traceCity(ro, Ls, 400.0, h) || (!selfBot && blockedByBot(ro, Ls));
+        bool blocked = traceCity(ro, Ls, 400.0, h) || (!selfBot && blockedByBot(ro, Ls)) || blockedByCars(ro, Ls);
         lit += blocked ? 0.0 : 1.0;
     }
     fragColor = vec4(lit / float(kSamples));
