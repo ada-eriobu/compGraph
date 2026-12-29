@@ -1,0 +1,186 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\settopmatter{printacmref=false,printfolios=true}
+\setcopyright{none}
+\acmConference[Course Project]{[Course / event]}{[Date]}{[Location]}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{microtype}
+
+\title{Tracing the Unbounded World}
+\author{Ada Eriobu, Student number: 23374575}
+\affiliation{%
+  \department{Computer Graphics}
+  \institution{Trinity College Dublin}
+  \city{Dublin}
+  \country{Ireland}
+}
+
+\begin{document}
+\raggedbottom
+\maketitle
+
+% Authoring scaffold only: replace bracketed prompts and checklist fragments
+% with your own verified prose. Suggested page budget: intro 0.5; progress 1.25;
+% quality/robustness 0.75; limitations 0.5; acknowledgements 0.4; figures remainder.
+
+\section{Introduction}
+Following the theme 'Tracing the Unbounded World': In this project, I have developed a real-time rendering system that extends traditional graphics 
+techniques with advanced effects like GPU ray-tracing. The system demonstrates the capability to render complex scenes with infinite scalability, dynamic lighting, 
+and high-fidelity visual effects. I used the previously developed labs as a foundation, enhancing it with textures, lighting, shadows, skinned animation, and camera controls. 
+The project is structured into three main questions, each addressing specific aspects of the rendering pipeline and visual effects.
+
+{\setlength{\itemsep}{0pt}%
+\setlength{\topsep}{0pt}%
+\setlength{\parsep}{0pt}%
+\begin{itemize}
+  \item \textbf{Q1:} OpenGL 3.3 on lab base; textures; lighting; shadows; skinned animation and movement; camera controls.
+  \item \textbf{Q2:} Infinite city; bloom; SSAO.
+  \item \textbf{Q3:} GPU ray-traced mirror reflections (group 1); GPU ray-traced soft shadows (group 2).
+\end{itemize}}
+
+\section{Progress Report}
+\noindent\textnormal{Since I started the project after my exams, I didn't have much time to come up with something entirely new, so I used my completed Lab 2 as the foundation for this project.}
+
+\newcommand{\screenslot}[2]{%
+  \begin{minipage}[t]{0.485\columnwidth}
+    \centering
+    \fbox{\rule{0pt}{0.88in}\rule{0.93\linewidth}{0pt}}\par
+    \parbox{0.96\linewidth}{\centering\footnotesize #1\par
+      \textnormal{#2}}
+  \end{minipage}%
+}
+\newcommand{\screenslotimage}[4][keepaspectratio]{%
+  \begin{minipage}[t]{0.97\columnwidth}
+    \centering
+    \fbox{\includegraphics[width=0.97\linewidth,height=1.75in,#1]{#2}}\par
+    \parbox{0.98\linewidth}{\centering\footnotesize #3\par
+      \textnormal{#4}}
+  \end{minipage}%
+}
+\newcommand{\slotrow}[4]{%
+  \noindent\screenslot{#1}{#2}\hfill\screenslot{#3}{#4}\par\smallskip
+}
+
+\noindent\screenslotimage[keepaspectratio=false]{assets/first-city.png}{Lab foundation / box city}{Initial textured city from the Lab 2 foundation.}\par\smallskip
+
+\noindent\textnormal{I initially ran into issues with the building-facade texture, which caused the windows to have blobby shapes. I also added shadows to each building.}
+
+\noindent\screenslotimage{assets/blobby-windows.png}{Blobby windows}{Texture issues in the scene}\par\smallskip
+
+\noindent\textnormal{I considered whether to use textures or keep the buildings a solid colour. I decided to support both, and also added fully glass buildings to the scene.}
+
+\noindent\screenslotimage{assets/cleaned-windows.png}{Clean windows}{No textures in this version}\par\smallskip
+
+\noindent\textnormal{This is the final version of the scene with the textures applied to the buildings. The windows are now clean and the overall appearance is more polished. The windows also use a range of colours to make 
+the scene look more realistic. Roads are added to the scene and grey squares are added to ground below the buildings. Not every grey square has a building on top of it, some are left empty.}
+
+\noindent\screenslotimage{assets/final-texture.png}{Final textured scene}{Final facade textures, varied window colours, roads, and ground tiles.}\par\smallskip
+
+\noindent\textnormal{I added the skinned bot from Lab 4, the bot is controlled by the keyboard and can move around the scene. The camera follows the bot as it moves through the city. Pressing F allows you to free-fly around the scene and 
+pressing G will bring the bot to the current camera location.}
+
+\noindent\screenslotimage{assets/follow-bot.png}{Follow bot}{Added the skinned bot with a camera that follows its movement.}\par\smallskip
+
+\noindent\textnormal{HDR pipeline with bloom. The bloom effect is applied to the bright areas of the scene, creating a glowing effect that enhances the visual appeal. The HDR pipeline allows for a wider range of colors and brightness levels, 
+resulting in a more realistic and immersive experience.}
+
+\noindent\screenslotimage{assets/bloom_off_vs_on.png}{HDR with and without bloom}{Bloom is based on Jimenez's SIGGRAPH 2014 Call of Duty talk, and the tone curve is Narkowicz's fit of the ACES curve \cite{jimenez2014,narkowicz}.}\par\smallskip
+
+\noindent\textnormal{SSAO is added to the scene. In the lit shots SSAO is clear at wall bases, sidewalk corners and under the bot, but it only changes about 1\% of pixels noticeably, because the city is mostly flat walls. The occlusion buffer view shows it much more clearly}
+
+\noindent\screenslotimage{assets/ssao_off_vs_on.png}{Scene with and without SSAO}{This is hemisphere-kernel SSAO in the style of Crytek and Chapman \cite{ssao}.}\par\smallskip
+
+\noindent\textnormal{The occlusion buffer view shows it much more clearly than the lit shots. The occlusion buffer is a grayscale image that represents the amount of occlusion at each pixel, with darker areas indicating more occlusion. This view allows for a better understanding 
+of how SSAO is affecting the scene and where it is most noticeable. Key 2 toggles SSAO and Key 3 shows the raw occlusion buffer. }
+
+\noindent\screenslotimage{assets/ssao_buffer_only.png}{SSAO Buffer}{This is hemisphere-kernel SSAO in the style of Crytek and Chapman \cite{ssao}.}\par\smallskip
+
+\noindent\textnormal{Ray-traced mirror reflections and soft shadows are added to the scene. Key 4 toggles ray-traced reflections on/off (off falls back to the fake sky), Key 5 toggles ray-traced soft shadows on/off (off falls back to the shadow map) and 
+Key 6 shows the shadow-visibility buffer on its own.}
+
+\noindent\screenslotimage{assets/rt_reflections_off_vs_on.png}{Ray-Traced Reflections}{This shows the difference between ray-traced reflections and the fallback technique.}\par\smallskip
+\noindent\screenslotimage{assets/rt_glass_tower_off_vs_on.png}{Ray-Traced Reflections in glass tower}{This shows the difference between ray-traced reflections and the fallback technique.}\par\smallskip
+\noindent\screenslotimage{assets/rt_soft_shadows_map_vs_raytraced.png}{Shadow-Map vs.\ Ray-Traced Soft Shadows}{Compare the hard shadow-map result with the area-light ray-traced result.}\par\smallskip
+\noindent\screenslotimage{assets/rt_shadow_visibility_buffer.png}{Shadow-Visibility Buffer}{This shows the shadow-visibility buffer on its own.}\par\smallskip
+\noindent\screenslotimage{assets/all_effects_ray_traced_street.png}{All Effects - Ray-Traced Street}{This shows the scene with all ray-traced effects enabled.}\par\smallskip
+
+\noindent\textnormal{Cars are the final addition to the scene. A car's position is a formula of street, lane, car number and time, so cars exist around you anywhere in the infinite city. Cars are regenerated each frame around the camera and drawn as one mesh. Each has a body, 
+glass cabin, four tyres, glowing headlights and red taillights, and one of eight paint colours. The lights are HDR, so they bloom. Cars cast shadows into the shadow map and get SSAO and bloom like everything else. Key 7 toggles traffic on/off.}
+
+\noindent\screenslotimage{assets/traffic_wet_street_reflections.png}{Traffic / Wet-Street Reflections}{Cars reflected in wet pavement and glass.}\par\smallskip
+
+\subsection{Implementation Details}
+\noindent\textbf{Bloom.} The scene is rendered to a 16-bit floating-point HDR target, and the scene shaders output linear, unclamped colour. Bloom extracts bright areas in a half-resolution pass, then blurs them through a seven-level pyramid using a 13-tap filter. The levels are added back during upsampling. The final composite combines the scene and bloom, then applies exposure, a filmic tone curve, gamma, and a small dither to reduce banding. The tuned bloom intensity is 0.18, with window glow set to 2.2.
+
+\smallskip
+\noindent\textbf{SSAO.} The scene and bot shaders write view-space normals to an additional render target. The SSAO pass reconstructs positions from the depth texture and tests 16 samples in a hemisphere above each surface. A tiled 4$\times$4 rotation texture varies the sample orientation, and a depth-aware blur reduces noise without smearing across edges. SSAO runs at full resolution with a radius of 4 and contrast power of 3.0; emissive pixels are excluded from the effect. To make ambient occlusion visible in the night scene, city skyglow ambient was raised to about three times its previous level and the near-black asphalt was lifted slightly.
+
+\smallskip
+\noindent\textbf{Ray tracing.} Ray tracing runs in a GPU fullscreen pass. Buildings are reconstructed on demand from deterministic grid-cell hashes, and rays traverse the city cell by cell using the grid-traversal approach of Amanatides and Woo \cite{amanatideswoo}, allowing them to reach beyond the currently loaded chunks. Mirror-like surfaces use one reflection ray per pixel; the bot is approximated with 15 capsules. Reflected buildings share their wall and window shading with the rasterised scene through \texttt{building\_common.glsl}. For soft shadows, five initial rays identify clearly lit or shadowed pixels, while penumbra pixels receive 16 additional samples before a depth-aware blur. The ray-traced shadows extend beyond the previous 240-unit shadow-map range.
+
+\smallskip
+\noindent\textbf{Traffic.} Traffic is generated procedurally on two lanes per street from the street, lane, car number, and time, so it requires no stored world state. Nearby cars are regenerated each frame and drawn as one mesh; the 12 nearest cars are also included in ray tracing. Mesh generation initially took about 5 ms per frame in a Debug build. After optimisation it took about 1.4 ms in Debug and 0.06 ms in Release, with identical output.
+
+\section{Quality and Robustness}
+GPU traversal was compared with the C++ city across all 441 cells and 30,000 random rays, with zero mismatches. The traffic test confirmed deterministic behaviour across about 40 distant centres, stable car positions and colours, and a minimum 43-unit spacing between cars in the same lane. In a rendering check, a car beside the bot moved out of view after three seconds.
+
+Several bugs were found and fixed: negative GLSL remainder handling, the absence of \texttt{GLFW\_TRUE} in GLFW 3.1.2, and mismatched bot shaders on disk. A regression check after separating the moon light produced a mean image difference of 0.005/255. Resize tests at 641$\times$357 and 33$\times$17 completed without framebuffer errors; reflection and shadow toggle combinations produced no GL errors, and all shaders passed strict validation. Effects can be toggled with keys 1--7, and missing textures fall back to grey.
+
+Release captures on the Intel Iris Xe Graphics at an approximately 1280$\times$720 viewport show 32.4--75.3 FPS and 5.30--22.74 ms of ray-tracing time, depending on view and effect settings. Four follow-camera captures with all effects enabled ranged from 32.4 to 45.6 FPS and 15.37 to 22.74 ms of ray-tracing time. The table summarises these readings and the effect-toggle comparisons.
+
+\begin{center}
+\textbf{Performance by Effect State}\\
+\footnotesize\textit{Release build; Intel Iris Xe Graphics; approximately 1280$\times$720 viewport. Readings are from the window title; all effects are on unless noted.}
+\par\medskip
+\small
+\begin{tabular}{lrr}
+\toprule
+Condition & FPS & Ray tracing \\
+\midrule
+Follow, all on (4 captures) & 32.4--45.6 & 15.37--22.74 ms \\
+Free-fly, all on & 35.7 & 20.33 ms \\
+Bloom off & 33.8 & 20.97 ms \\
+SSAO off & 44.0 & 18.60 ms \\
+Reflections off & 59.8 & 9.63 ms \\
+Soft shadows off & 75.3 & 5.30 ms \\
+Traffic off & 54.3 & 12.38 ms \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Limitations and Future Work}
+The reflection pass traces one ray per pixel, so reflected surfaces do not receive shadows; the bot is represented by 15 capsule approximations. Cars can pass through the bot and one another at intersections, there are no traffic lights, and only the 12 nearest cars are included in ray tracing. Traffic is generated within about 105 units of the camera, leaving distant streets empty. The ray-traced area light has a 2.2$^\circ$ angular diameter to produce visible soft shadows; this is larger than the Moon's approximate 0.5$^\circ$ apparent diameter. The Moon itself is not rendered as a visible object. SSAO is subtle in the mostly dark scene, the renderer has no MSAA or FXAA, and free-fly mode has no collision. Ray tracing is GPU-based rather than CPU-based.
+
+Performance was measured on one GPU, with no integrated-GPU results; the brief's targets are 15 FPS for rasterised rendering and 1 FPS with ray tracing. Future work could add glass refraction or caustics, diffuse interreflection, temporal accumulation, and traffic lights.
+
+\section{Acknowledgements}
+
+\begin{itemize}
+  \item CLion; tinygltf; stb; GLFW; GLM; glad.
+  \item Coding assistant: CLAUDE.
+\end{itemize}
+
+\begin{thebibliography}{4}
+\bibitem{jimenez2014}
+J.~Jimenez. 2014. \textit{Next Generation Post-Processing in Call of Duty: Advanced Warfare}. SIGGRAPH course.
+
+\bibitem{narkowicz}
+A.~Narkowicz. 2015. \textit{ACES Filmic Tone Mapping Curve}. [Verify preferred citation details.]
+
+\bibitem{amanatideswoo}
+J.~Amanatides and A.~Woo. 1987. A fast voxel traversal algorithm for ray tracing. \textit{Eurographics}.
+
+\bibitem{ssao}
+[Hemisphere-kernel SSAO reference: add the source you relied on (e.g., Crytek / Chapman).]
+\end{thebibliography}
+
+% Fail the build rather than silently submit a document longer than four pages.
+\AddToHook{shipout/before}{%
+  \ifnum\value{page}>4\relax
+    \PackageError{FinalReport}{Report exceeds the four-page limit}{Shorten the report or reduce figure sizes.}%
+  \fi
+}
+
+\end{document}
